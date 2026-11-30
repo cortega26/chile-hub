@@ -12,6 +12,14 @@ son la bitácora automática generada desde los Conventional Commits.
 
 <!-- version list -->
 
+## 1.57.3 - 2026-11-30
+
+### Corregido
+
+- Recover missing MINSAL commune codes ([#266](https://github.com/cortega26/chile-hub/pull/266),
+  [`da69baa`](https://github.com/cortega26/chile-hub/commit/da69baad2e88d6ce363ec39efdcdf1d49607bebd))
+
+
 ## 1.57.2 - 2026-11-30
 
 ### Corregido
