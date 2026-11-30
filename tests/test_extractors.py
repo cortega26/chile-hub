@@ -2641,6 +2641,48 @@ class MineducEstablecimientosExtractorTests(unittest.TestCase):
 class SaludExtractorExtendedTests(unittest.TestCase):
     """Fetch/write_staging/dry_run para salud_extractor (43% → +cobertura)."""
 
+    def test_parse_csv_recovers_missing_codes_from_exact_dpa_match(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            staging = Path(tmpdir)
+            source = staging / "salud.csv"
+            _write_salud_csv(source)
+            with source.open("a", encoding="utf-8") as handle:
+                handle.write(
+                    "\n202494;SOCIEDAD HERMANOS FUSTER LIMITADA;Centro Médico;Privado;Ambulatoria;07;Maule;None;Linares;No;;-35.85;-71.57;Vigente"
+                    "\n202530;Centro Médico y Dental White Clinical;Centro Médico;Privado;Ambulatoria;09;La Araucanía;None;Curacautín;No;;-38.68;-71.87;Vigente"
+                )
+            (staging / "comunas.csv").write_text(
+                "codigo_region,codigo_comuna,nombre_comuna_clean\n"
+                "07,07401,linares\n09,09203,curacautin\n",
+                encoding="utf-8",
+            )
+
+            with patch.object(salud_extractor, "STAGING_DIR", tmpdir):
+                df = salud_extractor.parse_csv(source)
+
+        repaired = df.filter(pl.col("codigo_establecimiento").is_in(["202494", "202530"]))
+        self.assertEqual(repaired["codigo_comuna"].to_list(), ["07401", "09203"])
+
+    def test_parse_csv_leaves_unmatched_missing_code_null(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            staging = Path(tmpdir)
+            source = staging / "salud.csv"
+            _write_salud_csv(source)
+            with source.open("a", encoding="utf-8") as handle:
+                handle.write(
+                    "\n202530;Centro Médico y Dental White Clinical;Centro Médico;Privado;Ambulatoria;09;La Araucanía;None;Curacautín;No;;-38.68;-71.87;Vigente"
+                )
+            (staging / "comunas.csv").write_text(
+                "codigo_region,codigo_comuna,nombre_comuna_clean\n07,07401,linares\n",
+                encoding="utf-8",
+            )
+
+            with patch.object(salud_extractor, "STAGING_DIR", tmpdir):
+                df = salud_extractor.parse_csv(source)
+
+        unmatched = df.filter(pl.col("codigo_establecimiento") == "202530")
+        self.assertIsNone(unmatched["codigo_comuna"].item())
+
     def test_fetch_csv_missing_resource_recovers_valid_snapshot(self):
         """Un catálogo CKAN sin recurso CSV activa el respaldo disponible."""
         package = MagicMock()

@@ -16,7 +16,10 @@ def validate_establecimientos_salud(
         errors.append("establecimientos_salud dataset is empty")
     if row_count - df_salud["codigo_establecimiento"].n_unique() > 0:
         errors.append("codigo_establecimiento must be unique")
-    invalid_codes = df_salud.filter(pl.col("codigo_comuna").str.len_chars() != 5).height
+    commune_code = pl.col("codigo_comuna").cast(pl.String)
+    invalid_codes = df_salud.filter(
+        commune_code.is_null() | ~commune_code.str.contains(r"^\d{5}$")
+    ).height
     if invalid_codes:
         errors.append(f"found {invalid_codes} invalid codigo_comuna values")
     if valid_commune_codes is not None:

@@ -3,6 +3,7 @@
 import datetime
 import os
 import sys
+import unicodedata
 from pathlib import Path
 
 import polars as pl
@@ -88,16 +89,24 @@ def parse_csv(path: Path) -> pl.DataFrame:
         infer_schema_length=10000,
         schema_overrides={"RegionCodigo": pl.String, "ComunaCodigo": pl.String},
     )
-    return (
+    normalized = (
         source.select(
             pl.col("EstablecimientoCodigo").cast(pl.String).alias("codigo_establecimiento"),
             pl.col("EstablecimientoGlosa").alias("nombre_establecimiento"),
             pl.col("TipoEstablecimientoGlosa").alias("tipo_establecimiento"),
             pl.col("DependenciaAdministrativa").alias("dependencia_administrativa"),
             pl.col("NivelAtencionEstabglosa").alias("nivel_atencion"),
-            pl.col("RegionCodigo").str.zfill(2).alias("codigo_region"),
+            pl.when(pl.col("RegionCodigo").str.strip_chars().str.contains(r"^\d{1,2}$"))
+            .then(pl.col("RegionCodigo").str.strip_chars().str.zfill(2))
+            .otherwise(pl.lit(None, dtype=pl.String))
+            .alias("codigo_region"),
             pl.col("RegionGlosa").alias("nombre_region"),
-            pl.col("ComunaCodigo").str.zfill(5).alias("codigo_comuna"),
+            pl.when(
+                pl.col("ComunaCodigo").cast(pl.String).str.strip_chars().str.contains(r"^\d{1,5}$")
+            )
+            .then(pl.col("ComunaCodigo").cast(pl.String).str.strip_chars().str.zfill(5))
+            .otherwise(pl.lit(None, dtype=pl.String))
+            .alias("codigo_comuna"),
             pl.col("ComunaGlosa").alias("nombre_comuna"),
             pl.col("TieneServicioUrgencia").alias("tiene_servicio_urgencia"),
             pl.col("TipoUrgencia").alias("tipo_urgencia"),
@@ -109,6 +118,72 @@ def parse_csv(path: Path) -> pl.DataFrame:
         .unique(subset=["codigo_establecimiento"], keep="last")
         .sort("codigo_establecimiento")
     )
+
+    if normalized["codigo_comuna"].null_count():
+        lookup = _load_commune_code_lookup()
+        if lookup:
+            repaired_codes = []
+            for row in normalized.select(
+                "codigo_comuna", "codigo_region", "nombre_comuna"
+            ).iter_rows(named=True):
+                code = row["codigo_comuna"]
+                if code is None:
+                    key = (row["codigo_region"], _normalize_commune_name(row["nombre_comuna"]))
+                    code = lookup.get(key)
+                repaired_codes.append(code)
+            normalized = normalized.with_columns(
+                pl.Series("codigo_comuna", repaired_codes, dtype=pl.String)
+            )
+
+    return normalized
+
+
+def _normalize_region_code(value: str | None) -> str | None:
+    if value is None or not value.isdigit() or not 1 <= len(value) <= 2:
+        return None
+    return value.zfill(2)
+
+
+def _normalize_commune_code(value: str | None) -> str | None:
+    if value is None or not value.isdigit() or not 1 <= len(value) <= 5:
+        return None
+    return value.zfill(5)
+
+
+def _normalize_commune_name(value: str | None) -> str:
+    decomposed = unicodedata.normalize("NFKD", value or "")
+    ascii_name = decomposed.encode("ascii", "ignore").decode("ascii").casefold()
+    return "".join(character for character in ascii_name if character.isalnum())
+
+
+def _load_commune_code_lookup() -> dict[tuple[str, str], str]:
+    """Load exact region/name CUT mappings from the preceding DPA extractor."""
+    path = Path(STAGING_DIR) / "comunas.csv"
+    if not path.is_file():
+        return {}
+
+    dpa = pl.read_csv(
+        path,
+        schema_overrides={"codigo_region": pl.String, "codigo_comuna": pl.String},
+    )
+    required = {"codigo_region", "codigo_comuna", "nombre_comuna_clean"}
+    if not required.issubset(dpa.columns):
+        raise ValueError(f"Catálogo DPA incompleto en {path}")
+
+    lookup: dict[tuple[str, str], str] = {}
+    ambiguous: set[tuple[str, str]] = set()
+    for row in dpa.select(*sorted(required)).iter_rows(named=True):
+        region = _normalize_region_code(row["codigo_region"])
+        code = _normalize_commune_code(row["codigo_comuna"])
+        name = _normalize_commune_name(row["nombre_comuna_clean"])
+        if region is None or code is None or not name:
+            continue
+        key = (region, name)
+        if key in lookup and lookup[key] != code:
+            ambiguous.add(key)
+        else:
+            lookup[key] = code
+    return {key: code for key, code in lookup.items() if key not in ambiguous}
 
 
 def _assert_readable_csv(path: Path) -> None:
@@ -132,7 +207,9 @@ def process_salud() -> str:
         "refreshed_at_utc": datetime.datetime.now(UTC).isoformat(),
         "record_count": df.height,
         "fields": df.columns,
-        "notes": [],
+        "notes": [
+            "Missing or malformed commune codes are resolved only by exact region and commune-name matches against the DPA staging catalogue; unresolved codes fail validation."
+        ],
         "reuse_policy": REUSE_POLICY,
     }
     SaludExtractor().write_staging(df, metadata)

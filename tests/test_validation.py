@@ -661,6 +661,23 @@ class ValidateEstablecimientosSaludTests(unittest.TestCase):
         self.assertEqual(result["status"], "error")
         self.assertTrue(any("codigo_comuna" in e for e in result["errors"]))
 
+    def test_missing_comuna_code_error(self):
+        df = pl.DataFrame(
+            {
+                "codigo_establecimiento": ["101"],
+                "codigo_comuna": [None],
+                "nombre_establecimiento": ["Hospital sin comuna"],
+            },
+            schema={
+                "codigo_establecimiento": pl.String,
+                "codigo_comuna": pl.String,
+                "nombre_establecimiento": pl.String,
+            },
+        )
+        result = validate_establecimientos_salud(df, None)
+        self.assertEqual(result["status"], "error")
+        self.assertTrue(any("codigo_comuna" in error for error in result["errors"]))
+
     def test_unknown_comuna_codes_when_valid_list_provided(self):
         df = pl.DataFrame(
             {
