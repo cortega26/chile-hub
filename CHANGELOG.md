@@ -12,6 +12,69 @@ son la bitácora automática generada desde los Conventional Commits.
 
 <!-- version list -->
 
+## 1.57.1 - 2026-11-30
+
+### Corregido
+
+- Address deep audit findings ([#264](https://github.com/cortega26/chile-hub/pull/264),
+  [`f98b358`](https://github.com/cortega26/chile-hub/commit/f98b35861e95c43cc6d05ce743fc535b0e38b593))
+
+### Mantenimiento
+
+- **deps**: Bump actions/dependency-review-action from 5.0.0 to 5.0.1
+  ([#260](https://github.com/cortega26/chile-hub/pull/260),
+  [`840f42a`](https://github.com/cortega26/chile-hub/commit/840f42a5762637e9c4dd0510182bc918b09399bd))
+
+- **deps**: Bump astral-sh/setup-uv from 10.3.3 to 10.4.0
+  ([#259](https://github.com/cortega26/chile-hub/pull/259),
+  [`2384a42`](https://github.com/cortega26/chile-hub/commit/2384a425d452b2adf80fe379516df1de17e30900))
+
+- **deps**: Bump opentelemetry-api ([#254](https://github.com/cortega26/chile-hub/pull/254),
+  [`26943ca`](https://github.com/cortega26/chile-hub/commit/26943ca4a255709affba78fd2b7d846e5d8b06bf))
+
+- **deps**: Bump the codeql-action group with 2 updates
+  ([#258](https://github.com/cortega26/chile-hub/pull/258),
+  [`6a8831c`](https://github.com/cortega26/chile-hub/commit/6a8831cabd27c23ada2f26e4ad4567a174765ce8))
+
+- **deps**: Bump the codeql-action group with 2 updates
+  ([#252](https://github.com/cortega26/chile-hub/pull/252),
+  [`b7b9ece`](https://github.com/cortega26/chile-hub/commit/b7b9ece4030cab1ccc4764f00fcb906f92582adf))
+
+- **deps**: Sync uv.lock [skip ci] ([#256](https://github.com/cortega26/chile-hub/pull/256),
+  [`71804d5`](https://github.com/cortega26/chile-hub/commit/71804d57b6edf0f28566060665cb41be8d7dbcdb))
+
+- **deps**: Sync uv.lock [skip ci] ([#257](https://github.com/cortega26/chile-hub/pull/257),
+  [`90275c6`](https://github.com/cortega26/chile-hub/commit/90275c6870886697727df3c008a62a508313b84b))
+
+- **deps**: Sync uv.lock [skip ci] ([#251](https://github.com/cortega26/chile-hub/pull/251),
+  [`aeecf95`](https://github.com/cortega26/chile-hub/commit/aeecf9560967961c805987da7dc9182e952980ad))
+
+- **deps**: Sync uv.lock [skip ci] ([#250](https://github.com/cortega26/chile-hub/pull/250),
+  [`184b737`](https://github.com/cortega26/chile-hub/commit/184b7370e58416d82d25d34b2f1198e89640f17a))
+
+- **deps-dev**: Bump pandas ([#250](https://github.com/cortega26/chile-hub/pull/250),
+  [`184b737`](https://github.com/cortega26/chile-hub/commit/184b7370e58416d82d25d34b2f1198e89640f17a))
+
+- **deps-dev**: Bump pandas from 3.1.0 to 3.1.1 in the python-pipeline group
+  ([#250](https://github.com/cortega26/chile-hub/pull/250),
+  [`184b737`](https://github.com/cortega26/chile-hub/commit/184b7370e58416d82d25d34b2f1198e89640f17a))
+
+- **deps-dev**: Bump the python-dev group across 1 directory with 4 updates
+  ([#257](https://github.com/cortega26/chile-hub/pull/257),
+  [`90275c6`](https://github.com/cortega26/chile-hub/commit/90275c6870886697727df3c008a62a508313b84b))
+
+- **deps-dev**: Bump the python-dev group with 2 updates
+  ([#251](https://github.com/cortega26/chile-hub/pull/251),
+  [`aeecf95`](https://github.com/cortega26/chile-hub/commit/aeecf9560967961c805987da7dc9182e952980ad))
+
+- **deps-dev**: Bump xlsxwriter ([#256](https://github.com/cortega26/chile-hub/pull/256),
+  [`71804d5`](https://github.com/cortega26/chile-hub/commit/71804d57b6edf0f28566060665cb41be8d7dbcdb))
+
+- **deps-dev**: Bump xlsxwriter from 3.3.1 to 3.3.3 in the python-pipeline group
+  ([#256](https://github.com/cortega26/chile-hub/pull/256),
+  [`71804d5`](https://github.com/cortega26/chile-hub/commit/71804d57b6edf0f28566060665cb41be8d7dbcdb))
+
+
 ## 1.57.0 - 2026-11-08
 
 ### Corregido
