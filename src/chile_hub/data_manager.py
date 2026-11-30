@@ -164,10 +164,6 @@ class ChileHubDataManager:
         tmp_path.replace(bundle_path)
 
         self._extract_bundle(bundle_path)
-        if not (self.normalized_dir / "dataset_catalog.json").exists():
-            raise ChileHubDataError(
-                f"Downloaded bundle did not contain {self.normalized_dir / 'dataset_catalog.json'}"
-            )
 
         self.marker_path.write_text(
             json.dumps(
@@ -393,11 +389,34 @@ class ChileHubDataManager:
                     raise ChileHubDataError(
                         f"Bundle ZIP inválido: miembro symlink no permitido: {filename!r}"
                     )
-        # Validación completa OK: recién aquí se reemplaza el cache verificado.
-        if self.normalized_dir.exists():
-            shutil.rmtree(self.normalized_dir)
-        with zipfile.ZipFile(bundle_path) as archive:
-            archive.extractall(self.version_cache_dir)
+        # Extraer y validar fuera del cache activo. Una falla de extracción o
+        # un bundle sin catálogo debe dejar intacta la última versión usable.
+        self.version_cache_dir.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(
+            prefix=".extract-", dir=self.version_cache_dir
+        ) as temporary_dir:
+            extraction_root = Path(temporary_dir)
+            with zipfile.ZipFile(bundle_path) as archive:
+                archive.extractall(extraction_root)
+
+            staged_normalized_dir = extraction_root / "data" / "normalized"
+            if not (staged_normalized_dir / "dataset_catalog.json").is_file():
+                raise ChileHubDataError(
+                    f"Downloaded bundle did not contain "
+                    f"{self.normalized_dir / 'dataset_catalog.json'}"
+                )
+
+            self.normalized_dir.parent.mkdir(parents=True, exist_ok=True)
+            backup_dir = extraction_root / "normalized.previous"
+            had_previous_cache = self.normalized_dir.exists()
+            if had_previous_cache:
+                self.normalized_dir.replace(backup_dir)
+            try:
+                staged_normalized_dir.replace(self.normalized_dir)
+            except Exception:
+                if had_previous_cache and backup_dir.exists() and not self.normalized_dir.exists():
+                    backup_dir.replace(self.normalized_dir)
+                raise
 
     @staticmethod
     def _read_checksum(path: Path) -> str:

@@ -11,19 +11,22 @@
 > y `data/source_registry.json`. **Fuente de verdad de las reglas de ingeniería**:
 > `AGENTS.md`. Ante cualquier discrepancia con este roadmap, mandan esos archivos.
 >
-> Última reescritura: **2026-09-29** (auditoría `/improve deep`, planes 111–130).
+> Última actualización de estado: **2026-11-30**; el índice por plan en
+> `plans/README.md` es la fuente de verdad del estado vigente.
 
 ---
 
-## Estado actual (2026-09-29)
+## Estado actual (2026-11-30)
 
-- **Batch activo**: auditoría `/improve deep` 2026-09-29 (commit `1464109`) →
-  **20 planes (111–130)** organizados en **4 waves**. Todos `TODO`; la wave 1
-  está lista para arrancar.
+- **Auditoría `/improve deep` 2026-09-29** (commit `1464109`): sus **20 planes
+  (111–130) están DONE**. El paso 1 del plan 128 (Python 3.15) se completó el
+  2026-10-22.
 - **Planes previos aún abiertos** (no de este batch): 107 `READY` (handoff de
   operador) y 110 `HOLD` (patrocinios; veredicto D de la Auditoría 3, ver
   `docs/sostenibilidad/README.md`). **091 cerrada** como
   cubierta por el gate `publication` (2026-09-30); **108 y 109 DONE**.
+- **Auditorías posteriores**: 131, 136, 137 y 138 siguen `TODO`; el resto de
+  estados hasta el plan 153 está en `plans/README.md`, que es el índice vigente.
 - **Tracción de referencia**: ~2.2k **descargas**/mes PyPI (2026-09-25). Las
   domina la cadencia de releases: no son instalaciones ni usuarios (ver
   `docs/sostenibilidad/README.md`). espejo
@@ -99,10 +102,10 @@
 | Wave | Planes | Contenido | Done | Estado |
 |------|--------|-----------|------|--------|
 | **W1** | 111, 115, 116, 118, 122, 127 | P1: seguridad de release, superficie pública, CI/tests, docs | 6/6 | **DONE (2026-09-29, mergeada a `main`; suite 1167 + gates verdes)** |
-| **W2** | 112, 113, 114, 119, 124, 126, 128 | P2: pins/hardening, fuente/MCP, DatasetSpec, tooling, deps | 6/7 + 128 parcial | **DONE (2026-09-29)**; 128 Step 2 DONE, Step 1 BLOCKED al 2026-10-01 |
+| **W2** | 112, 113, 114, 119, 124, 126, 128 | P2: pins/hardening, fuente/MCP, DatasetSpec, tooling, deps | 7/7 | **DONE**; plan 128 Step 1 completado el 2026-10-22 |
 | **W3** | 117, 120, 121, 123, 125, 129 | P2/P3: decisión archived, perf, tests de gates, dirección | 6/6 | **DONE (2026-09-29, mergeada a `main`; suite 1239 + gates verdes)** |
 | **W4** | 130 | P3: dejar de versionar el ZIP (requiere decisión) | 1/1 | **DONE (2026-09-29, decisión del operador = asset de Release; mergeada)** |
-| **Total** | 111–130 | | **19/20 + 128 parcial** | W1–W4 cerradas; solo resta 128 Step 1 (Python 3.15) al 2026-10-01 |
+| **Total** | 111–130 | | **20/20** | W1–W4 cerradas; plan 128 completo el 2026-10-22 |
 
 ### Backlog por wave (orden de ejecución)
 

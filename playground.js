@@ -107,9 +107,12 @@ async function runQuery(sql, statusEl, resultEl) {
     const parquetRegex = /read_parquet\s*\(\s*['"]([^'"]+)['"]\s*\)/g;
     let modifiedSql = sql;
     let match;
+    const registeredPaths = new Set();
     while ((match = parquetRegex.exec(sql)) !== null) {
       const path = match[1];
       if (path.startsWith("data/") || path.startsWith("./")) {
+        if (registeredPaths.has(path)) continue;
+        registeredPaths.add(path);
         const basename = path.split("/").pop();
         const url = path.startsWith("data/")
           ? base + path

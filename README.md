@@ -112,10 +112,10 @@ chile-hub cache status     # Ubicación y estado del cache local
 chile-hub cache clear      # Liberar espacio
 ```
 
-> **Variante pipeline:** `pip install chile-hub[pipeline]` agrega DuckDB, Pandas,
-> XlsxWriter y curl_cffi para ejecutar el pipeline completo de extracción y build.
-> La instalación mínima solo incluye Polars, PyArrow, requests y platformdirs —
-> suficiente para consumir datos.
+> **Variante pipeline:** `pip install chile-hub[pipeline]` agrega DuckDB, PyArrow,
+> Pandas, XlsxWriter, curl_cffi y dependencias auxiliares para ejecutar el pipeline
+> completo de extracción y build. La instalación mínima incluye Polars, requests,
+> platformdirs y Rich; PyArrow se instala con los extras `pipeline` o `geo`.
 
 > [!NOTE]
 > **chile-hub** no busca "tener todos los datos de Chile". Busca **reducir drásticamente
@@ -552,7 +552,7 @@ El roadmap actual prioriza crecer en usabilidad y confianza antes que agregar m�
 | Horizonte | Foco | Entregable | Estado |
 |:---|:---|:---|:---:|
 | **Now** | Ejemplos, notebooks, errores claros, referencia API | Usuarios cargan y cruzan datos sin leer el pipeline completo | En progreso |
-| **Next** | Contratos de schema, source readiness, criterios públicos | Contribuidores proponen datasets con reglas claras y verificables | Planeado |
+| **Next** | Contratos de schema, source readiness, criterios públicos | Contribuidores proponen datasets con reglas claras y verificables | Completado |
 | **Later** | Nuevas capas solo si pasan criterios de inclusión | El catálogo crece sin perder mantenibilidad ni claridad legal | Futuro |
 
 > **Especificación completa:** [`docs/product-spec.md`](./docs/product-spec.md)
