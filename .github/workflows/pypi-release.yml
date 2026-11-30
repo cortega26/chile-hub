@@ -342,10 +342,14 @@ jobs:
               # 2026-07-10 con v1.22.0 y dejo 19 dias y 58 commits sin publicar.
               git push --atomic origin HEAD:main "$tag"
 
-              if gh release view "$tag" >/dev/null 2>&1; then
-                echo "Release $tag already exists"
+              if [[ "${{ steps.pipeline-assets.outputs.ready }}" == "true" ]]; then
+                if gh release view "$tag" >/dev/null 2>&1; then
+                  echo "Release $tag already exists"
+                else
+                  gh release create "$tag" --notes "Release $tag"
+                fi
               else
-                gh release create "$tag" --notes "Release $tag"
+                echo "::notice::No publication-grade data assets; leaving the GitHub Release uncreated so latest keeps serving the last verified data bundle."
               fi
             else
               uv lock --locked

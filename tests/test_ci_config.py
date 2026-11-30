@@ -1985,6 +1985,21 @@ class ReleaseArtifactLayoutGuardrailTests(unittest.TestCase):
         content = PYPI_RELEASE_WORKFLOW.read_text(encoding="utf-8")
         self.assertIn('cp -a "$staging/data/normalized/." data/normalized/', content)
 
+    def test_release_is_created_only_when_verified_data_assets_are_ready(self):
+        content = PYPI_RELEASE_WORKFLOW.read_text(encoding="utf-8")
+        semantic_release = content.split("id: semantic-release", 1)[1].split(
+            "- name: Build and check released package", 1
+        )[0]
+        self.assertIn(
+            'if [[ "${{ steps.pipeline-assets.outputs.ready }}" == "true" ]]; then\n'
+            '                if gh release view "$tag" >/dev/null 2>&1; then',
+            semantic_release,
+        )
+        self.assertIn(
+            "leaving the GitHub Release uncreated so latest keeps serving the last verified data bundle",
+            semantic_release,
+        )
+
     def test_publish_restamps_adopted_artifact_version(self):
         """Race release↔publish (2026-09-25): el artifact puede ser anterior al
         release y el publish pisaba el cache-buster/pin con la versión vieja.
