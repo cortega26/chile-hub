@@ -12,6 +12,15 @@ son la bitácora automática generada desde los Conventional Commits.
 
 <!-- version list -->
 
+## 1.57.2 - 2026-11-30
+
+### Corregido
+
+- Keep empty data releases from becoming latest
+  ([#265](https://github.com/cortega26/chile-hub/pull/265),
+  [`1e1e816`](https://github.com/cortega26/chile-hub/commit/1e1e81646af913ac66d898af9aff80c945aaa886))
+
+
 ## 1.57.1 - 2026-11-30
 
 ### Corregido
