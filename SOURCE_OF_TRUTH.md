@@ -93,7 +93,7 @@ data/
 ├── staging/    {dataset}.csv + {dataset}.metadata.json — entradas del pipeline
 └── normalized/ Artefactos generados — NUNCA editar manualmente; siempre regenerar
 
-tests/                      15 archivos — inventario completo en AGENTS.md §8, no lo dupliques aqui
+tests/                      22 archivos — inventario completo en AGENTS.md §8, no lo dupliques aqui
 ├── test_chile_hub.py        Requiere data/normalized/ — ejecutar `make build` primero
 ├── test_core.py             Requiere data/normalized/
 ├── test_data_package.py, test_packaging_runtime.py, test_verify_pipeline.py,
@@ -123,7 +123,7 @@ tests/                      15 archivos — inventario completo en AGENTS.md §8
 | Localizar referencias y editar simbolos | **`AGENTS.md §2½`** → Serena (LSP); si no está disponible, `rg` acotado |
 | Configurar y enrutar ambos MCP sin duplicar llamadas | `docs/AGENT_MCP_ROUTING.md` |
 | Leer API publica de ChileHub | `src/chile_hub/core.py` (clase ChileHub, todos los metodos publicos) |
-| Leer toda la logica de validacion | `src/validation.py` (leer por validador) |
+| Leer la logica de validacion | `src/validation/` (leer por dominio) |
 | Leer contrato de extractors | `src/extractors/base.py` (breve — seguro de leer completo) |
 
 ---

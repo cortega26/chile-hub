@@ -40,7 +40,7 @@ make doctor
 dataset de `data/dataset_catalog_config.json` tenga su contrato en
 `contracts/datasets/` y su doc en `docs/datasets/`. En CI, un chequeo adicional por
 pull request (`check_companion_paths.py companions`) exige que ciertos cambios de
-código (`src/validation.py`, `src/extractors/**`, `data/dataset_catalog_config.json`,
+código (`src/validation/**`, `src/extractors/**`, `data/dataset_catalog_config.json`,
 entre otros — ver `AGENTS.md §12`) vengan acompañados de su test o documento
 asociado en el mismo diff. Si CI marca una ruta compañera faltante, actualiza el
 doc/test indicado en el mismo PR.
@@ -56,7 +56,7 @@ make verify-landing
 ## Cambios de datos
 
 Los nuevos conjuntos de datos deben seguir `AGENTS.md §5`: evalúa los derechos de la fuente primero,
-agrega un extractor, escribe metadatos de staging, valida en `src/validation.py`, conecta la compilación,
+agrega un extractor, escribe metadatos de staging, valida en `src/validation/`, conecta la compilación,
 agrega pruebas, actualiza CI y documenta el conjunto de datos.
 
 > **Nunca edites `data/normalized/` manualmente.** Regenera los datos a través del pipeline.
@@ -87,7 +87,7 @@ de `docs/dataset-inclusion-criteria.md` (la única fuente normativa; `AGENTS.md
 4. **Catálogo** — entrada en `data/dataset_catalog_config.json` (+ campo
    `extractor` apuntando al archivo) y en `data/source_registry.json` con
    carril `candidate` y `review_by` (ver `docs/dataset-inclusion-criteria.md`).
-5. **Validación** — función `validate_{nombre}()` en `src/validation.py` +
+5. **Validación** — función `validate_{nombre}()` en el módulo de dominio correspondiente dentro de `src/validation/` +
    registro en el bloque `validations = {…}` de `build_dev_db.py`; verifica
    con `python scripts/check_validation_registration.py`.
 6. **Tests** — clase `{Nombre}ExtractorTests` en `tests/test_extractors.py` +

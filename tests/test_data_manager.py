@@ -191,7 +191,7 @@ class ChileHubDataManagerUnitTests(unittest.TestCase):
                 shutil.rmtree(str(cache_dir))
 
     def test_extract_bundle_cleans_existing_normalized_dir(self):
-        """_extract_bundle() elimina normalized_dir existente antes de extraer."""
+        """_extract_bundle() reemplaza el cache por un bundle válido."""
         from platformdirs import user_cache_dir
 
         expected_parent = user_cache_dir("chile-hub")
@@ -210,6 +210,7 @@ class ChileHubDataManagerUnitTests(unittest.TestCase):
             bundle_path = manager.version_cache_dir / "test_bundle.zip"
             with zipfile.ZipFile(bundle_path, "w") as zf:
                 zf.writestr("data/normalized/new_file.txt", "new content")
+                zf.writestr("data/normalized/dataset_catalog.json", "{}")
 
             manager._extract_bundle(bundle_path)
             # El marcador antiguo debe haber desaparecido
@@ -251,12 +252,10 @@ class ChileHubDataManagerUnitTests(unittest.TestCase):
             self.assertFalse((Path(tmpdir) / "evil.txt").exists())
 
     def test_extract_rejected_bundle_preserves_existing_cache(self):
-        """Un bundle rechazado NO debe destruir la caché verificada previa.
+        """Un bundle sin catálogo NO debe destruir la caché verificada previa.
 
-        P2 de la review del Plan 072: la validación de miembros ocurría
-        DESPUÉS del rmtree del cache — un bundle checksum-válido pero
-        rechazado dejaba al usuario sin sus datos verificados. Ahora la
-        validación es previa: la caché existente se preserva ante rechazo.
+        El catálogo debe validarse antes de cambiar el cache activo; un bundle
+        incompleto debe fallar en staging y preservar los datos anteriores.
         """
         import zipfile
 
@@ -266,9 +265,9 @@ class ChileHubDataManagerUnitTests(unittest.TestCase):
             marker = manager.normalized_dir / "verified.txt"
             marker.write_text("verified-data")
 
-            bundle_path = manager.version_cache_dir / "evil.zip"
+            bundle_path = manager.version_cache_dir / "missing_catalog.zip"
             with zipfile.ZipFile(bundle_path, "w") as zf:
-                zf.writestr("../evil.txt", "pwned")
+                zf.writestr("data/normalized/new_file.txt", "incomplete")
 
             with self.assertRaises(ChileHubDataError):
                 manager._extract_bundle(bundle_path)
