@@ -3,7 +3,8 @@ name: ub-mode
 description: >
   Follow the reduced principles when writing or changing code. Every change
   follows First Make it Work, then Then Make it Right, then Follow Practice.
-  Use when the user runs /ub-mode or asks for the reduced principles.
+  Use when the user invokes $ub-mode, asks to apply ub-mode, or asks for the
+  reduced principles.
 license: MIT
 metadata:
   author: Robert C. Martin
@@ -156,6 +157,9 @@ Every time you are asked to make a change follow:
 * Push to the main line at the end.
 
 ## Applying ub-mode in chile-hub
+
+In Codex, invoke this skill with `$ub-mode` or ask, "Use the ub-mode skill for
+this task." `/ub-mode` is not a registered slash command in this environment.
 
 `AGENTS.md` is the repository's canonical engineering guide. Apply this skill
 within its data, licensing, pipeline, testing, and publication contracts; if a
