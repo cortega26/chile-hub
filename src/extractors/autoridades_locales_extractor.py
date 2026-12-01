@@ -587,9 +587,15 @@ class AutoridadesLocalesExtractor(BaseExtractor):
         }
 
     def normalize(self, raw_data: dict[str, object]) -> pl.DataFrame:
-        gobernadores = raw_data.get("gobernadores") or []
-        alcaldes = raw_data.get("alcaldes") or []
-        comunas_lookup = raw_data.get("comunas_lookup") or {}
+        gobernadores = raw_data.get("gobernadores")
+        alcaldes = raw_data.get("alcaldes")
+        comunas_lookup = raw_data.get("comunas_lookup")
+        if gobernadores is None:
+            gobernadores = []
+        if alcaldes is None:
+            alcaldes = []
+        if comunas_lookup is None:
+            comunas_lookup = {}
         # Guards de contrato de entrada con raise explícito (Plan 096, B101).
         if not isinstance(gobernadores, list):
             raise TypeError("gobernadores debe ser list")

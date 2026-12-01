@@ -122,7 +122,12 @@ def verify_local_site_asset(url_value, public_site_url, label):
     if not parsed_url.path.startswith(public_path):
         fail(f"{label} is outside public site path: {url_value}")
     relative_path = parsed_url.path.removeprefix(public_path)
-    asset_path = ROOT_DIR / relative_path
+    root_path = ROOT_DIR.resolve()
+    asset_path = (root_path / relative_path).resolve()
+    try:
+        asset_path.relative_to(root_path)
+    except ValueError:
+        fail(f"{label} is outside local root: {relative_path}")
     if not asset_path.is_file():
         fail(f"{label} points to missing local asset: {relative_path}")
 

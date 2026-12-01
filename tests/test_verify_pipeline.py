@@ -1384,3 +1384,117 @@ class TestStagnationPolicyCharacterization(unittest.TestCase):
         }
         with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(SystemExit):
             vp._verify_stagnation(report, datetime(2026, 10, 7, tzinfo=UTC))
+
+
+class LandingRuntimeHelperTests(unittest.TestCase):
+    """Ejercita helpers de verificación de landing fuera del smoke con browser."""
+
+    def test_runtime_freshness_handles_unknown_fresh_and_stale_data(self):
+        from datetime import datetime, timedelta
+
+        from scripts import verify_landing
+
+        self.assertEqual(
+            verify_landing.compute_runtime_freshness({"freshness": {"max_age_hours": 24}})[
+                "status"
+            ],
+            "unknown",
+        )
+        fresh = verify_landing.compute_runtime_freshness(
+            {
+                "refreshed_at_utc": datetime.now(UTC).isoformat(),
+                "freshness": {"max_age_hours": 24},
+            }
+        )
+        stale = verify_landing.compute_runtime_freshness(
+            {
+                "refreshed_at_utc": (datetime.now(UTC) - timedelta(days=2)).isoformat(),
+                "freshness": {"max_age_hours": 24},
+            }
+        )
+        self.assertEqual(fresh["status"], "fresh")
+        self.assertEqual(stale["status"], "stale")
+        self.assertGreater(stale["age_hours"], stale["max_age_hours"])
+
+    def test_runtime_status_warns_for_stale_data_without_downgrading_build_error(self):
+        from scripts import verify_landing
+
+        stale = {"comunas": {"status": "stale"}}
+        self.assertEqual(verify_landing.compute_runtime_overall_status("ok", stale), "warn")
+        self.assertEqual(verify_landing.compute_runtime_overall_status("error", stale), "error")
+        self.assertEqual(
+            verify_landing.compute_runtime_overall_status("ok", {"comunas": {"status": "fresh"}}),
+            "ok",
+        )
+
+    def test_local_asset_validation_checks_origin_path_and_local_file(self):
+        from scripts import verify_landing
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir) / "site"
+            root.mkdir()
+            (root / "icon.svg").write_text("<svg/>", encoding="utf-8")
+            outside = Path(tmpdir) / "outside.svg"
+            outside.write_text("<svg/>", encoding="utf-8")
+            public_url = "https://example.test/chile-hub/"
+            with patch.object(verify_landing, "ROOT_DIR", root):
+                verify_landing.verify_local_site_asset(
+                    "https://example.test/chile-hub/icon.svg", public_url, "og:image"
+                )
+                # Assets hosted elsewhere are checked by the external smoke path.
+                verify_landing.verify_local_site_asset(
+                    "https://cdn.example.test/icon.svg", public_url, "og:image"
+                )
+                for url, message in (
+                    ("", "Missing og:image"),
+                    ("javascript:alert(1)", "absolute URL"),
+                    ("https://example.test/outside.svg", "outside public site path"),
+                    ("https://example.test/chile-hub/missing.svg", "missing local asset"),
+                    ("https://example.test/chile-hub/../outside.svg", "outside local root"),
+                ):
+                    output = io.StringIO()
+                    with (
+                        self.subTest(url=url),
+                        contextlib.redirect_stdout(output),
+                        self.assertRaises(SystemExit),
+                    ):
+                        verify_landing.verify_local_site_asset(url, public_url, "og:image")
+                    self.assertIn(message, output.getvalue())
+
+    def test_inline_handler_gate_accepts_delegated_markup_and_rejects_inline_code(self):
+        from scripts import verify_landing
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            (root / "index.html").write_text(
+                '<button data-action="open">Go</button>', encoding="utf-8"
+            )
+            (root / "app.js").write_text(
+                "document.addEventListener('click', handler);", encoding="utf-8"
+            )
+            with patch.object(verify_landing, "ROOT_DIR", root):
+                verify_landing.verify_no_inline_handlers()
+                (root / "index.html").write_text(
+                    '<button onclick="run()">Go</button>', encoding="utf-8"
+                )
+                output = io.StringIO()
+                with contextlib.redirect_stdout(output), self.assertRaises(SystemExit):
+                    verify_landing.verify_no_inline_handlers()
+                self.assertIn("handler inline", output.getvalue())
+
+    def test_local_server_serves_files_with_the_production_csp_header(self):
+        from urllib.request import urlopen
+
+        from scripts import verify_landing
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            (root / "index.html").write_text("landing fixture", encoding="utf-8")
+            with patch.object(verify_landing, "ROOT_DIR", root):
+                with verify_landing.local_server() as url:
+                    with urlopen(f"{url}index.html", timeout=3) as response:
+                        body = response.read().decode("utf-8")
+                        csp = response.headers["Content-Security-Policy"]
+
+        self.assertEqual(body, "landing fixture")
+        self.assertEqual(csp, verify_landing.PRODUCTION_CSP)

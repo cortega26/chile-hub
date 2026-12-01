@@ -2520,6 +2520,15 @@ class TestSignalIntegrityGuardrailTests(unittest.TestCase):
             "feedback loop de PR es 3-4x más lento que `make test`.",
         )
 
+    def test_coverage_report_enforces_a_regression_floor(self):
+        with open(PYPROJECT_TOML, "rb") as handle:
+            report_config = tomllib.load(handle)["tool"]["coverage"]["report"]
+        self.assertGreaterEqual(
+            report_config.get("fail_under", 0),
+            77,
+            "la cobertura combinada de src/ y scripts/ debe conservar un piso de 77%",
+        )
+
     def test_ci_smokes_mcp_extra(self):
         step = self._step("MCP server smoke (extra [mcp])")
         self.assertIn("--extra mcp", step)
