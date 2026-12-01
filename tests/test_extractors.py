@@ -7267,6 +7267,53 @@ class CalidadAireExtractorTests(unittest.TestCase):
             self.assertEqual(df["valor_max_horario"].to_list(), [198.0])
             self.assertEqual(metadata["record_count"], 1)
 
+    def test_process_calidad_aire_tops_up_a_truncated_staging_from_parquet(self):
+        """Un staging parcial no debe recortar la serie publicada.
+
+        Regresión 2026-10-26: la siembra solo ocurría cuando staging NO
+        existía. Un staging truncado (cache-miss parcial, copia vieja) se
+        fusionaba consigo mismo y perdía los días que el Parquet publicado sí
+        tenía: la serie cayó de 8.462 a 2.244 filas y el gate de publicación la
+        retuvo por caída de record_count. El Parquet es el piso de la serie.
+        """
+        with tempfile.TemporaryDirectory() as tmpdir:
+            staging_csv = Path(tmpdir) / "calidad_aire.csv"
+            metadata_path = Path(tmpdir) / "calidad_aire.metadata.json"
+            # El Parquet publicado tiene dos días; el staging solo uno (truncado).
+            seeded = calidad_aire_extractor.normalize_rows(
+                [self._row("2026-09-12", valor=5.0), self._row("2026-09-13", valor=7.0)]
+            )
+            staged = calidad_aire_extractor.normalize_rows([self._row("2026-09-13", valor=7.0)])
+            staged.write_csv(staging_csv)
+            seed_mock = MagicMock(return_value=seeded)
+            with (
+                patch.object(calidad_aire_extractor, "STAGING_CSV_PATH", str(staging_csv)),
+                patch.object(calidad_aire_extractor, "METADATA_PATH", str(metadata_path)),
+                patch.object(calidad_aire_extractor, "ensure_staging_directories"),
+                patch.object(
+                    calidad_aire_extractor,
+                    "fetch_data",
+                    return_value=(
+                        [self._row("2026-09-14", valor=15.0)],
+                        "live",
+                        calidad_aire_extractor.LISTADO_URL,
+                        [],
+                    ),
+                ),
+                patch.object(calidad_aire_extractor, "_seed_history_from_parquet", seed_mock),
+            ):
+                metadata = calidad_aire_extractor.process_calidad_aire()
+
+            seed_mock.assert_called_once()
+            self.assertEqual(metadata["record_count"], 3)
+            self.assertIn(
+                "historial: sembrado desde Parquet publicado (2 filas)",
+                metadata["notes"],
+            )
+            self.assertIn("historial: fusionado con staging existente", metadata["notes"])
+            df = self._read_staging_csv(staging_csv)
+            self.assertEqual(df["fecha"].to_list(), ["2026-09-12", "2026-09-13", "2026-09-14"])
+
 
 class SieduParsingRegressionTests(unittest.TestCase):
     """Regresiones offline de XLSM SIEDU: parser, años, fallback y publicación."""
@@ -7611,53 +7658,6 @@ if __name__ == "__main__":
     import pytest
 
     sys.exit(pytest.main(sys.argv))
-
-    def test_process_calidad_aire_tops_up_a_truncated_staging_from_parquet(self):
-        """Un staging parcial no debe recortar la serie publicada.
-
-        Regresión 2026-10-26: la siembra solo ocurría cuando staging NO
-        existía. Un staging truncado (cache-miss parcial, copia vieja) se
-        fusionaba consigo mismo y perdía los días que el Parquet publicado sí
-        tenía: la serie cayó de 8.462 a 2.244 filas y el gate de publicación la
-        retuvo por caída de record_count. El Parquet es el piso de la serie.
-        """
-        with tempfile.TemporaryDirectory() as tmpdir:
-            staging_csv = Path(tmpdir) / "calidad_aire.csv"
-            metadata_path = Path(tmpdir) / "calidad_aire.metadata.json"
-            # El Parquet publicado tiene dos días; el staging solo uno (truncado).
-            seeded = calidad_aire_extractor.normalize_rows(
-                [self._row("2026-09-12", valor=5.0), self._row("2026-09-13", valor=7.0)]
-            )
-            staged = calidad_aire_extractor.normalize_rows([self._row("2026-09-13", valor=7.0)])
-            staged.write_csv(staging_csv)
-            seed_mock = MagicMock(return_value=seeded)
-            with (
-                patch.object(calidad_aire_extractor, "STAGING_CSV_PATH", str(staging_csv)),
-                patch.object(calidad_aire_extractor, "METADATA_PATH", str(metadata_path)),
-                patch.object(calidad_aire_extractor, "ensure_staging_directories"),
-                patch.object(
-                    calidad_aire_extractor,
-                    "fetch_data",
-                    return_value=(
-                        [self._row("2026-09-14", valor=15.0)],
-                        "live",
-                        calidad_aire_extractor.LISTADO_URL,
-                        [],
-                    ),
-                ),
-                patch.object(calidad_aire_extractor, "_seed_history_from_parquet", seed_mock),
-            ):
-                metadata = calidad_aire_extractor.process_calidad_aire()
-
-            seed_mock.assert_called_once()
-            self.assertEqual(metadata["record_count"], 3)
-            self.assertIn(
-                "historial: sembrado desde Parquet publicado (2 filas)",
-                metadata["notes"],
-            )
-            self.assertIn("historial: fusionado con staging existente", metadata["notes"])
-            df = self._read_staging_csv(staging_csv)
-            self.assertEqual(df["fecha"].to_list(), ["2026-09-12", "2026-09-13", "2026-09-14"])
 
 
 class SinimLiveFetchTests(unittest.TestCase):
