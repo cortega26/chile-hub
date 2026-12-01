@@ -253,7 +253,7 @@ omit = [
 [tool.coverage.report]
 show_missing = true
 skip_covered = true
-fail_under = 77
+fail_under = 80
 exclude_also = [
     "def __repr__",
     'if __name__ == "__main__":',

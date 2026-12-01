@@ -325,6 +325,109 @@ class VerifyGoldenCopyTests(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 vp.verify_artifact_manifest()
 
+    def test_artifact_manifest_rejects_invalid_artifact_and_package_metadata(self) -> None:
+        def artifact(manifest, path):
+            return next(entry for entry in manifest["artifacts"] if entry.get("path") == path)
+
+        def package(manifest):
+            return manifest["packages"][0]
+
+        cases = [
+            ("artifact count", lambda manifest: manifest.__setitem__("artifact_count", -1)),
+            (
+                "dataset required for parquet",
+                lambda manifest: artifact(manifest, "data/normalized/comunas.parquet").pop(
+                    "dataset", None
+                ),
+            ),
+            (
+                "parquet output type",
+                lambda manifest: artifact(manifest, "data/normalized/comunas.parquet").__setitem__(
+                    "output_type", "csv"
+                ),
+            ),
+            (
+                "shared json type required",
+                lambda manifest: artifact(manifest, "data/normalized/dataset_catalog.json").pop(
+                    "shared_type", None
+                ),
+            ),
+            (
+                "shared json format",
+                lambda manifest: artifact(
+                    manifest, "data/normalized/dataset_catalog.json"
+                ).__setitem__("format", "markdown"),
+            ),
+            (
+                "shared markdown type required",
+                lambda manifest: artifact(manifest, "data/normalized/pipeline_status.md").pop(
+                    "shared_type", None
+                ),
+            ),
+            (
+                "shared markdown format",
+                lambda manifest: artifact(
+                    manifest, "data/normalized/pipeline_status.md"
+                ).__setitem__("format", "json"),
+            ),
+            (
+                "public json output type",
+                lambda manifest: artifact(manifest, "data/normalized/regiones.json").__setitem__(
+                    "output_type", "parquet"
+                ),
+            ),
+            (
+                "artifact checksum required",
+                lambda manifest: artifact(manifest, "data/normalized/comunas.parquet").pop(
+                    "sha256", None
+                ),
+            ),
+            (
+                "artifact size must be positive",
+                lambda manifest: artifact(manifest, "data/normalized/comunas.parquet").__setitem__(
+                    "size_bytes", 0
+                ),
+            ),
+            ("package required", lambda manifest: manifest.__setitem__("packages", [])),
+            ("package path", lambda manifest: package(manifest).__setitem__("path", "wrong.zip")),
+            (
+                "package type",
+                lambda manifest: package(manifest).__setitem__("package_type", "tar"),
+            ),
+            (
+                "package checksum path",
+                lambda manifest: package(manifest).__setitem__("checksum_path", "wrong.sha256"),
+            ),
+            (
+                "package checksum algorithm",
+                lambda manifest: package(manifest).__setitem__("checksum_algorithm", "md5"),
+            ),
+            (
+                "package verification command",
+                lambda manifest: package(manifest).__setitem__("verification_command", "verify"),
+            ),
+            (
+                "package checksum and size",
+                lambda manifest: package(manifest).__setitem__("sha256", ""),
+            ),
+        ]
+
+        for case, mutate in cases:
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as tmpdir:
+                normalized = Path(tmpdir) / "normalized"
+                normalized.mkdir()
+                path = normalized / "artifact_manifest.json"
+                shutil.copy2(self._golden_dir / "data" / "normalized" / path.name, path)
+                manifest = _read_json(path)
+                mutate(manifest)
+                _write_json(path, manifest)
+                with (
+                    patch.object(vp, "NORMALIZED_DIR", normalized),
+                    patch("builtins.print"),
+                    self.assertRaises(SystemExit),
+                ):
+                    vp.verify_artifact_manifest()
+
     # -- Plan 066 / ADR-014: gates de la taxonomía de drift ---------------
 
     def _hub_health_copy(self, mutate) -> None:
@@ -508,6 +611,129 @@ class VerifyGoldenCopyTests(unittest.TestCase):
             self.addCleanup(self.tearDown)
             with self.assertRaises(SystemExit):
                 vp.verify_pipeline_metadata()
+
+    def test_pipeline_metadata_rejects_invalid_dataset_and_freshness_fields(self) -> None:
+        golden_path = self._golden_dir / "data" / "normalized" / "pipeline_metadata.json"
+        template = _read_json(golden_path)
+        first_dataset = sorted(vp.REQUIRED_DATASETS)[0]
+
+        def set_dataset_field(data, key, value):
+            data["datasets"][first_dataset][key] = value
+
+        def set_validation_field(data, key, value):
+            data["validations"][first_dataset][key] = value
+
+        cases = [
+            ("missing dataset", lambda data: data["datasets"].pop(first_dataset)),
+            ("missing validation", lambda data: data["validations"].pop(first_dataset)),
+            ("missing generated timestamp", lambda data: data.pop("generated_at_utc")),
+            ("dataset name mismatch", lambda data: set_dataset_field(data, "dataset", "wrong")),
+            (
+                "validation name mismatch",
+                lambda data: set_validation_field(data, "dataset", "wrong"),
+            ),
+            (
+                "missing refresh timestamp",
+                lambda data: set_dataset_field(data, "refreshed_at_utc", ""),
+            ),
+            ("missing field list", lambda data: set_dataset_field(data, "fields", [])),
+            ("invalid source mode", lambda data: set_dataset_field(data, "source_mode", "weekly")),
+            (
+                "invalid freshness status",
+                lambda data: data["datasets"][first_dataset]["freshness"].__setitem__(
+                    "status", "old"
+                ),
+            ),
+            (
+                "missing freshness age",
+                lambda data: data["datasets"][first_dataset]["freshness"].__setitem__(
+                    "max_age_hours", None
+                ),
+            ),
+            (
+                "missing freshness check time",
+                lambda data: data["datasets"][first_dataset]["freshness"].__setitem__(
+                    "checked_at_utc", ""
+                ),
+            ),
+            (
+                "invalid validation status",
+                lambda data: set_validation_field(data, "status", "error"),
+            ),
+            ("validation errors", lambda data: set_validation_field(data, "errors", ["bad row"])),
+            (
+                "record count mismatch",
+                lambda data: set_validation_field(
+                    data,
+                    "record_count",
+                    data["validations"][first_dataset]["record_count"] + 1,
+                ),
+            ),
+            (
+                "freshness mismatch",
+                lambda data: set_validation_field(data, "freshness_status", "unknown"),
+            ),
+            (
+                "stale freshness without warning",
+                lambda data: (
+                    data["datasets"][first_dataset]["freshness"].__setitem__("status", "stale"),
+                    set_validation_field(data, "freshness_status", "stale"),
+                    set_validation_field(data, "warnings", []),
+                ),
+            ),
+            (
+                "indicator codes mismatch",
+                lambda data: data["datasets"]["indicadores"].__setitem__("indicator_codes", []),
+            ),
+            (
+                "indicator validation codes mismatch",
+                lambda data: data["validations"]["indicadores"].__setitem__("indicator_codes", []),
+            ),
+            (
+                "live region count too small",
+                lambda data: (
+                    data["datasets"]["regiones"].__setitem__("source_mode", "live"),
+                    data["datasets"]["regiones"].__setitem__("record_count", 1),
+                    data["validations"]["regiones"].__setitem__("record_count", 1),
+                ),
+            ),
+            (
+                "empty fallback region count",
+                lambda data: (
+                    data["datasets"]["regiones"].__setitem__("source_mode", "fallback"),
+                    data["datasets"]["regiones"].__setitem__("record_count", 0),
+                    data["validations"]["regiones"].__setitem__("record_count", 0),
+                ),
+            ),
+            (
+                "live province count too small",
+                lambda data: (
+                    data["datasets"]["provincias"].__setitem__("source_mode", "live"),
+                    data["datasets"]["provincias"].__setitem__("record_count", 1),
+                    data["validations"]["provincias"].__setitem__("record_count", 1),
+                ),
+            ),
+            (
+                "empty fallback province count",
+                lambda data: (
+                    data["datasets"]["provincias"].__setitem__("source_mode", "fallback"),
+                    data["datasets"]["provincias"].__setitem__("record_count", 0),
+                    data["validations"]["provincias"].__setitem__("record_count", 0),
+                ),
+            ),
+        ]
+
+        for case, mutate in cases:
+            with self.subTest(case=case):
+                metadata = json.loads(json.dumps(template))
+                mutate(metadata)
+                with (
+                    patch.object(vp, "load_json", return_value=metadata),
+                    patch.object(vp, "load_project_version", return_value=template["version"]),
+                    patch("builtins.print"),
+                    self.assertRaises(SystemExit),
+                ):
+                    vp.verify_pipeline_metadata()
 
 
 # ═══════════════════════════════════════════════════════════════════════════
