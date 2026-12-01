@@ -2078,7 +2078,7 @@ class WorkflowContractTests(unittest.TestCase):
         self.assertIn(
             "data/normalized/chile-hub-publishable-bundle.zip", self.release_workflow_text
         )
-        self.assertIn("data/normalized/dataset_catalog.json", self.release_workflow_text)
+        self.assertIn("dataset_catalog.json", self.release_workflow_text)
         self.assertNotIn(
             'gh release create "$tag" --notes "Release $tag" || true', self.release_workflow_text
         )
@@ -2094,13 +2094,14 @@ class WorkflowContractTests(unittest.TestCase):
         )
         self.assertIn("Publication profile: live-source gates are enforced", self.workflow_text)
 
-    def test_pypi_release_requires_publication_grade_data_assets(self):
+    def test_data_snapshot_requires_publication_grade_artifact(self):
         self.assertIn("pipeline_artifact_provenance.json", self.release_workflow_text)
         self.assertIn(
             "python scripts/verify_pipeline.py --profile release", self.release_workflow_text
         )
         self.assertIn("steps.pipeline-assets.outputs.ready == 'true'", self.release_workflow_text)
-        self.assertIn("release data assets will not be attached", self.release_workflow_text)
+        self.assertIn("no se crea un snapshot data-* nuevo", self.release_workflow_text)
+        self.assertIn("prepare_data_snapshot.py", self.release_workflow_text)
 
     def test_pypi_release_keeps_uv_lock_in_release_commit(self):
         self.assertIn("--no-commit --no-tag --no-push --no-vcs-release", self.release_workflow_text)
@@ -2205,8 +2206,8 @@ class DatasetEnumTests(unittest.TestCase):
         from src.chile_hub.datasets import Dataset
 
         # El enum sigue el catálogo de configuración del código actual.
-        # data/normalized/dataset_catalog.json es el último RELEASE y puede
-        # estar legítimamente una publicación por detrás del registro.
+        # data/normalized/dataset_catalog.json es el último snapshot de datos
+        # publicado y puede estar legítimamente una publicación por detrás del registro.
         catalog_path = Path("data/dataset_catalog_config.json")
         catalog = json.loads(catalog_path.read_text(encoding="utf-8"))
         catalog_ids = set(catalog)

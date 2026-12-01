@@ -101,7 +101,7 @@ def _add_cache_parser(subparsers):
     cache_update_parser.add_argument(
         "--data-version",
         default="latest",
-        help="Version de datos o tag de GitHub Release a descargar",
+        help="Canal latest, tag data-* o tag de software vX.Y.Z",
     )
     cache_subparsers.add_parser("clear", help="Eliminar cache local de chile-hub")
 

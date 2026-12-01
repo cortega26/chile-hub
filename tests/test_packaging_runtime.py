@@ -195,8 +195,9 @@ class PackagingRuntimeTests(unittest.TestCase):
         bundle = _bundle_bytes()
         sha256 = hashlib.sha256(bundle).hexdigest()
         release = {
-            "tag_name": "v1.0.1",
-            "html_url": "https://github.com/cortega26/chile-hub/releases/tag/v1.0.1",
+            "tag_name": "data-20261201-123456789-a1b2c3d4e5f6",
+            "published_at": "2026-12-01T10:00:00Z",
+            "html_url": "https://github.com/cortega26/chile-hub/releases/tag/data-20261201-123456789-a1b2c3d4e5f6",
             "assets": [
                 {
                     "name": "chile-hub-publishable-bundle.zip",
@@ -211,7 +212,7 @@ class PackagingRuntimeTests(unittest.TestCase):
         # update() descarga el checksum primero y luego el bundle
         session = _FakeSession(
             [
-                _FakeResponse(payload=release),
+                _FakeResponse(payload=[release]),
                 _FakeResponse(
                     body=f"{sha256}  data/normalized/chile-hub-publishable-bundle.zip\n".encode()
                 ),
@@ -225,10 +226,16 @@ class PackagingRuntimeTests(unittest.TestCase):
 
             self.assertTrue((normalized_dir / "dataset_catalog.json").exists())
             self.assertTrue(manager.status()["is_ready"])
+            self.assertEqual(
+                manager.status()["release"]["tag_name"],
+                "data-20261201-123456789-a1b2c3d4e5f6",
+            )
 
     def test_cache_update_fails_on_sha_mismatch(self):
         bundle = _bundle_bytes()
         release = {
+            "tag_name": "data-20261201-123456789-a1b2c3d4e5f6",
+            "published_at": "2026-12-01T10:00:00Z",
             "assets": [
                 {
                     "name": "chile-hub-publishable-bundle.zip",
@@ -243,7 +250,7 @@ class PackagingRuntimeTests(unittest.TestCase):
         # update() descarga el checksum primero y luego el bundle
         session = _FakeSession(
             [
-                _FakeResponse(payload=release),
+                _FakeResponse(payload=[release]),
                 _FakeResponse(body=b"0  data/normalized/chile-hub-publishable-bundle.zip\n"),
                 _FakeResponse(body=bundle),
             ]

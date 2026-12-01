@@ -12,7 +12,7 @@ https://tooltician.com/chile-hub/data/normalized/
 > publicada (`latest`), no una versión pinada. Para reproducibilidad exacta sobre
 > una versión específica, usa el bundle ZIP versionado de
 > [GitHub Releases](https://github.com/cortega26/chile-hub/releases) en su lugar
-> (ver [Fijación de versión](installation.md#fijacion-de-version)).
+> (ver [Versiones de software y datos](installation.md#versiones-de-software-y-datos)).
 
 ## Descubrir los datasets: `data.json` (DCAT)
 

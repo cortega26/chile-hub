@@ -3,7 +3,7 @@
 El hub publica artefactos (Parquet, DuckDB, ZIP) que R lee nativamente;
 no hace falta instalar el paquete Python.
 
-## Opción A — ZIP del bundle (recomendada)
+## Opción A — ZIP del último release de software
 
 Descarga el bundle completo desde GitHub Releases y lee los Parquet individuales:
 
@@ -22,10 +22,13 @@ Para verificar la integridad del ZIP descargado, compara su hash con el archivo
 `chile-hub-publishable-bundle.zip.sha256` que se adjunta al mismo release
 (usa el paquete `digest` o `openssl dgst -sha256` en terminal).
 
-> **Nota:** la URL `releases/latest/download/` es estable entre versiones;
-> apunta siempre al release publicado más reciente. El bundle contiene los
-> artefactos bajo el prefijo `data/normalized/` (ver la Opción B para leer
-> sin descargar).
+> **Nota:** `releases/latest/download/` sigue el último release de software
+> (`vX.Y.Z`), no el canal de snapshots diarios `data-*`. El bundle es íntegro,
+> pero puede anteceder a la build más reciente. Para leer los datos actuales,
+> usa las URLs estáticas de la Opción B. Para reproducir un snapshot exacto,
+> descarga el mismo asset desde
+> `https://github.com/cortega26/chile-hub/releases/download/<tag-data>/chile-hub-publishable-bundle.zip`,
+> reemplazando `<tag-data>` por el tag `data-*` elegido.
 
 ## Opción B — Parquet individual por URL directa
 

@@ -21,7 +21,7 @@ related_docs:
   - CONTRIBUTING.md       # Verificaciones locales y flujo de PR
   - docs/dataset-inclusion-criteria.md  # Criterios de aceptación/deprecación
   - docs/release.md       # Proceso de release con python-semantic-release
-last_updated: 2026-07-14
+last_updated: 2026-12-01
 ---
 
 # AGENTS.md — Guía de Trabajo para Agentes de IA
@@ -168,7 +168,7 @@ chile-hub/
 │   ├── staging/      Datos parseados y cercanos a la fuente (CSV + metadata.json por dataset).
 │   └── normalized/   Artefactos finales publicables (Parquet, JSON, DuckDB, Excel, ZIP, reportes).
 │
-├── tests/                        22 archivos pytest — ver tabla completa en §8, no la dupliques aquí
+├── tests/                        23 archivos pytest — ver tabla completa en §8, no la dupliques aquí
 │   ├── test_chile_hub.py         API/CLI de ChileHub, contratos de artefactos, workflow, Makefile
 │   ├── test_extractors.py        Un test class por extractor + contrato de BaseExtractor
 │   ├── test_pipeline_logic.py    Lógica interna de build_dev_db.py, invariantes CUT, changelog
@@ -185,6 +185,7 @@ chile-hub/
 │   ├── verify_pipeline.py             Verifica integridad de artefactos post-build
 │   ├── verify_landing.py              Smoke tests de la landing page con Playwright
 │   ├── pipeline_status.py             Genera pipeline_status.md
+│   ├── prepare_data_snapshot.py        Valida provenance/checksum e identifica cada release `data-*`
 │   ├── check_validation_registration.py  Valida que cada validate_*() esté registrada en build_dev_db.py
 │   ├── check_companion_paths.py       Anti-drift: dataset registry↔docs/contratos + co-cambio de rutas (§12)
 │   └── check_landing_sync.py          Anti-drift: JSON-LD de index.html + app.js ↔ catálogo (§12)
@@ -702,7 +703,7 @@ pytest tests/test_chile_hub.py::ChileHubTests::test_load_polars -v
 
 <!-- START_AGENTS_TEST_TABLE -->
 
-**22 archivos** en `tests/`. Esta tabla es de **navegación por archivo**, no un
+**23 archivos** en `tests/`. Esta tabla es de **navegación por archivo**, no un
 inventario de clases — las clases cambian con frecuencia y una lista exhaustiva
 aquí quedaría stale de inmediato. Para el inventario vivo de clases:
 ```bash
@@ -727,6 +728,7 @@ grep -n "^class " tests/*.py
 | `test_pipeline_logic.py` | No | Lógica interna de `build_dev_db.py`, invariantes CUT, fallback de indicadores, severidad de `dataset_changelog.json`, builders (`reports`, `pipeline_status_utils`) |
 | `test_proof_of_value.py` | No | Prueba reproducible de tres cruces territoriales, cobertura, integridad CUT y hash de resultados (sin red) |
 | `test_publication_hold.py` | No | Publicación parcial (plan 150/ADR-025): retención de la última versión buena, fallo cerrado sin artefacto previo y escalamiento a 7 días |
+| `test_release_data_snapshot.py` | No | Identidad, procedencia publication-grade y checksum de snapshots de datos inmutables |
 | `test_remote_staging.py` | No | Staging remoto (plan 153): allowlist, solo live/monthly, conteo consistente y tolerancia a un espejo incompleto (sin red) |
 | `test_render.py` | No | Helper de renderizado de tablas (`_render.py`) |
 | `test_research_dgac_precipitaciones.py` | No | Candidato DGAC: CSV sin cabeceras, cobertura de meses, licencias, hashes y fallos cerrados (sin red) |
@@ -854,8 +856,19 @@ Lógica en `scripts/weekly_triage.py` (solo stdlib) y contrato en
 Corre tras un `Pipeline Check` exitoso en `main` (`workflow_run`) o
 `workflow_dispatch` manual. Job `release`: baja el artefacto de pipeline
 verificado, corre `python-semantic-release` (§7), publica el paquete en PyPI y
-adjunta los artefactos de datos al GitHub Release cuando son
-publication-grade. Tras cada release, el job `hf-publish` de
+crea un GitHub Release de software `vX.Y.Z` con el mismo SemVer. Cada release
+de software incluye un bundle verificado; si no hay uno nuevo, reutiliza el
+último snapshot de datos o el bundle del release de software vigente.
+
+Los runs `schedule`/`workflow_dispatch` con perfil `publication`,
+`require_live: true` y provenance coincidente publican también una release
+inmutable `data-*`. Estas releases nunca son GitHub **Latest**. El cliente
+`data_version="latest"` busca el snapshot `data-*` más reciente con bundle y
+checksum; antes de que exista el primer snapshot, conserva el fallback a
+`releases/latest`. La decisión completa vive en
+[`docs/adr/ADR-026-versiones-independientes-de-software-y-datos.md`](docs/adr/ADR-026-versiones-independientes-de-software-y-datos.md).
+
+Tras cada release de software, el job `hf-publish` de
 `pypi-release.yml` replica las 22 capas publicables (Parquet + catálogo, las
 estables por `publication_track` del registry — Plan 070) a
 Hugging Face Hub (`cortega26/chile-hub`, requiere secret `HF_TOKEN`); nunca

@@ -84,15 +84,15 @@ jobs:
         run: |
           # Descarga el artefacto de un run de Pipeline Check y responde si es
           # publication-grade (perfil `publication` + require_live). Solo esos
-          # pueden adjuntarse a un release: los demas no verificaron la fuente
-          # en vivo.
+          # pueden avanzar el canal inmutable `data-*`; los demás pueden usar
+          # un bundle verificado previo en el release de software.
           #
           # IMPORTANTE: nunca borrar `data/normalized/` del checkout. Es el
           # artefacto commiteado del ultimo publish, y
           # `sync_release_artifact_version.py` (paso "Python semantic release")
           # lo necesita aunque no haya artefacto publication-grade disponible
-          # (release sin assets adjuntos). Regresion 2026-08-11: borrarlo antes
-          # de saber si existe un artefacto verificable mato los releases
+          # (release que reutiliza un bundle de datos previo). Regresion
+          # 2026-08-11: borrarlo antes de saber si existe un artefacto verificable mato los releases
           # (runs 31530278428 y 31532875763, "Missing generated artifacts").
           # Por eso la descarga va a staging y solo se adopta sobre
           # data/normalized tras validar el artefacto.
@@ -186,7 +186,7 @@ jobs:
             done
 
             if [[ -z "$found" ]]; then
-              echo "::notice::No hay artefactos publication-grade disponibles (pueden haber expirado); no se adjuntan datos al release."
+              echo "::notice::No hay artefactos publication-grade disponibles (pueden haber expirado); no se crea un snapshot data-* nuevo."
               echo "ready=false" >> "$GITHUB_OUTPUT"
               exit 0
             fi
@@ -278,10 +278,11 @@ jobs:
                 # La re-verificacion fallo (p. ej. el artefacto publication-grade
                 # mas reciente quedo stale entre el publish y el release, o su
                 # provenance es de antes de que el override se registrara). El
-                # paquete PyPI se publica igual; solo no se adjuntan datos.
+                # paquete PyPI se publica igual; el release de software conserva
+                # el ultimo bundle verificado en el paso de compatibilidad.
                 # Regresion 2026-08-11 (run 31544671830): abortar aqui mataba el
                 # release completo en vez de degradar a ready=false.
-                echo "::notice::El artefacto publication-grade no paso la re-verificacion del release; el paquete se publica sin adjuntar datos."
+                echo "::notice::El artefacto publication-grade no paso la re-verificacion; se conservara el bundle verificado anterior."
                 echo "ready=false" >> "$GITHUB_OUTPUT"
               fi
               ;;
@@ -292,6 +293,60 @@ jobs:
               exit 1
               ;;
           esac
+
+      - name: Publish immutable data snapshot release
+        if: >-
+          steps.pipeline-assets.outputs.ready == 'true' &&
+          steps.pipeline-assets.outputs.assets_run_id == '' &&
+          github.event_name == 'workflow_run' &&
+          (github.event.workflow_run.event == 'schedule' ||
+           github.event.workflow_run.event == 'workflow_dispatch')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SOURCE_RUN_ID: ${{ steps.pipeline-assets.outputs.run_id }}
+          SOURCE_EVENT: ${{ github.event.workflow_run.event }}
+        run: |
+          artifact_dir=".pipeline-assets/$SOURCE_RUN_ID"
+          normalized_dir="$artifact_dir"
+          if [[ -d "$artifact_dir/data/normalized" ]]; then
+            normalized_dir="$artifact_dir/data/normalized"
+          fi
+
+          source_sha="$(gh run view "$SOURCE_RUN_ID" --json headSha --jq .headSha)"
+          metadata_path="$artifact_dir/data-snapshot.json"
+          python scripts/prepare_data_snapshot.py \
+            --normalized-dir "$normalized_dir" \
+            --source-run-id "$SOURCE_RUN_ID" \
+            --source-event "$SOURCE_EVENT" \
+            --source-sha "$source_sha" \
+            --output "$metadata_path"
+
+          snapshot_tag="$(python -c 'import json, sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["snapshot_id"])' "$metadata_path")"
+          generated_at="$(python -c 'import json, sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["generated_at_utc"])' "$metadata_path")"
+          if ! gh release view "$snapshot_tag" >/dev/null 2>&1; then
+            gh api --method POST "repos/$GITHUB_REPOSITORY/releases" \
+              -f "tag_name=$snapshot_tag" \
+              -f "target_commitish=$source_sha" \
+              -f "name=Data snapshot $generated_at" \
+              -f "body=Verified live data snapshot. See data-snapshot.json for provenance." \
+              -F draft=false \
+              -F prerelease=false \
+              -f "make_latest=false"
+          fi
+
+          release_assets=(
+            "$normalized_dir/chile-hub-publishable-bundle.zip"
+            "$normalized_dir/chile-hub-publishable-bundle.zip.sha256"
+            "$normalized_dir/artifact_manifest.json"
+            "$normalized_dir/dataset_catalog.json"
+            "$normalized_dir/hub_bundle.json"
+            "$normalized_dir/pipeline_artifact_provenance.json"
+            "$metadata_path"
+          )
+          for asset in "${release_assets[@]}"; do
+            [[ -f "$asset" ]] || { echo "::error::Missing snapshot asset: $asset"; exit 1; }
+          done
+          gh release upload "$snapshot_tag" "${release_assets[@]}" --clobber
 
       - name: Python semantic release
         id: semantic-release
@@ -341,16 +396,6 @@ jobs:
               # en verde, porque los pasos de publish quedan skipped. Paso el
               # 2026-07-10 con v1.22.0 y dejo 19 dias y 58 commits sin publicar.
               git push --atomic origin HEAD:main "$tag"
-
-              if [[ "${{ steps.pipeline-assets.outputs.ready }}" == "true" ]]; then
-                if gh release view "$tag" >/dev/null 2>&1; then
-                  echo "Release $tag already exists"
-                else
-                  gh release create "$tag" --notes "Release $tag"
-                fi
-              else
-                echo "::notice::No publication-grade data assets; leaving the GitHub Release uncreated so latest keeps serving the last verified data bundle."
-              fi
             else
               uv lock --locked
             fi
@@ -370,30 +415,89 @@ jobs:
           python -m build
           python -m twine check dist/*
 
+      - name: Prepare compatible data bundle for software release
+        if: steps.semantic-release.outputs.released == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DATA_ASSETS_READY: ${{ steps.pipeline-assets.outputs.ready }}
+        run: |
+          assets_dir=".software-release-assets"
+          mkdir -p "$assets_dir"
+
+          latest_data_tag="$(
+            gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '
+              [
+                .[]
+                | select(.draft == false and .prerelease == false and (.tag_name | startswith("data-")))
+                | select((.published_at | type) == "string")
+                | select([.assets[].name] | index("chile-hub-publishable-bundle.zip") != null)
+                | select([.assets[].name] | index("chile-hub-publishable-bundle.zip.sha256") != null)
+              ]
+              | sort_by(.published_at // "")
+              | last
+              | .tag_name // empty
+            '
+          )"
+
+          if [[ -n "$latest_data_tag" ]]; then
+            gh release download "$latest_data_tag" \
+              --pattern 'chile-hub-publishable-bundle.zip' \
+              --pattern 'chile-hub-publishable-bundle.zip.sha256' \
+              --pattern 'data-snapshot.json' \
+              --pattern 'artifact_manifest.json' \
+              --pattern 'dataset_catalog.json' \
+              --pattern 'hub_bundle.json' \
+              --dir "$assets_dir"
+          elif [[ "$DATA_ASSETS_READY" == "true" ]]; then
+            cp data/normalized/chile-hub-publishable-bundle.zip "$assets_dir/"
+            cp data/normalized/chile-hub-publishable-bundle.zip.sha256 "$assets_dir/"
+            for asset in artifact_manifest.json dataset_catalog.json hub_bundle.json; do
+              [[ ! -f "data/normalized/$asset" ]] || cp "data/normalized/$asset" "$assets_dir/"
+            done
+          else
+            # Antes de seedear el canal data-*, conserva compatibilidad con
+            # el último GitHub software release que aún contenía el bundle.
+            gh release download \
+              --pattern 'chile-hub-publishable-bundle.zip' \
+              --pattern 'chile-hub-publishable-bundle.zip.sha256' \
+              --dir "$assets_dir"
+          fi
+
+          [[ -s "$assets_dir/chile-hub-publishable-bundle.zip" ]]
+          [[ -s "$assets_dir/chile-hub-publishable-bundle.zip.sha256" ]]
+          read -r expected_sha256 _ < "$assets_dir/chile-hub-publishable-bundle.zip.sha256"
+          [[ "$expected_sha256" =~ ^[0-9a-f]{64}$ ]]
+          actual_sha256="$(sha256sum "$assets_dir/chile-hub-publishable-bundle.zip" | cut -d ' ' -f 1)"
+          [[ "$actual_sha256" == "$expected_sha256" ]]
+
       - name: Publish package to PyPI
         if: steps.semantic-release.outputs.released == 'true'
         uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.13.0
         with:
           skip-existing: true
 
-      - name: Attach verified data assets to release
-        if: steps.semantic-release.outputs.released == 'true' && steps.pipeline-assets.outputs.ready == 'true'
+      - name: Create software GitHub Release and attach data assets
+        if: steps.semantic-release.outputs.released == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           tag="v${{ steps.semantic-release.outputs.version }}"
           if gh release view "$tag" >/dev/null 2>&1; then
-            echo "Release $tag already exists"
+            gh release edit "$tag" --latest
           else
-            gh release create "$tag" --notes "Release $tag"
+            gh release create "$tag" --notes "Release $tag" --verify-tag --latest
           fi
-          gh release upload "$tag" \
-            data/normalized/chile-hub-publishable-bundle.zip \
-            data/normalized/chile-hub-publishable-bundle.zip.sha256 \
-            data/normalized/artifact_manifest.json \
-            data/normalized/dataset_catalog.json \
-            data/normalized/hub_bundle.json \
-            --clobber
+
+          release_assets=(
+            .software-release-assets/chile-hub-publishable-bundle.zip
+            .software-release-assets/chile-hub-publishable-bundle.zip.sha256
+          )
+          for asset in data-snapshot.json artifact_manifest.json dataset_catalog.json hub_bundle.json; do
+            if [[ -f ".software-release-assets/$asset" ]]; then
+              release_assets+=(".software-release-assets/$asset")
+            fi
+          done
+          gh release upload "$tag" "${release_assets[@]}" --clobber
 
   hf-publish:
     name: Publish dataset to Hugging Face Hub
