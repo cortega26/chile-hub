@@ -4138,8 +4138,8 @@ class DocSyncTests(unittest.TestCase):
 
             self.assertIn("chile-hub==9.9.9", readme.read_text(encoding="utf-8"))
 
-    def test_installation_pins_sync_from_pyproject(self):
-        """Los pines de versión de docs/installation.md salen de pyproject.toml.
+    def test_installation_software_pin_syncs_from_pyproject_data_pin_stays_independent(self):
+        """El pin de software sigue pyproject y los datos usan su canal propio.
 
         Regresión: la página de instalación seguía recomendando 1.15.0 cuando
         el paquete iba en 1.44.x (Plan 127).
@@ -4165,7 +4165,9 @@ class DocSyncTests(unittest.TestCase):
             content = installation.read_text(encoding="utf-8")
             self.assertTrue(changed)
             self.assertIn("pip install chile-hub==9.9.9", content)
-            self.assertIn("cache update --data-version v9.9.9", content)
+            self.assertIn("chile-hub cache update --data-version latest", content)
+            self.assertIn("tag `data-*` exacto", content)
+            self.assertNotIn("cache update --data-version v9.9.9", content)
             self.assertNotIn("viejo", content)
 
     def test_dataset_badge_counts_only_datasets_with_outputs(self):
