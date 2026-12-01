@@ -512,6 +512,79 @@ class BCentralExtractorTests(unittest.TestCase):
         self.assertTrue(gaps, "se esperaban llamadas espaciadas")
         self.assertGreaterEqual(min(gaps), 0.025)
 
+    def test_extract_indicadores_preserves_partial_source_diagnostics(self):
+        df = pl.DataFrame(
+            {
+                "fecha": [datetime.date(2026, 1, 1)],
+                "codigo_indicador": ["uf"],
+                "valor": [39000.0],
+            }
+        )
+        diagnostics = {
+            "raw_recoveries": ["uf/2026"],
+            "preserved_existing_pairs": ["ipc/2026"],
+            "empty_live_pairs": ["dolar/2026"],
+            "ine_override_pairs": ["ipc/2025"],
+        }
+        with (
+            patch.object(bcentral_extractor, "fetch_all_history", return_value=(df, diagnostics)),
+            patch.object(
+                bcentral_extractor.BCentralExtractor,
+                "validate",
+                return_value={"status": "ok"},
+            ),
+        ):
+            result = bcentral_extractor.extract_indicadores()
+
+        self.assertEqual(result.source_mode, "live")
+        self.assertEqual(result.source_detail, "public_api_with_raw_recovery_partial")
+        self.assertIn("raw_recovery_used_for_pairs: uf/2026", result.notes)
+        self.assertIn("preserved_existing_pairs_due_to_fetch_failure: ipc/2026", result.notes)
+        self.assertIn("empty_live_pairs: dolar/2026", result.notes)
+        self.assertIn("ine_override_used_for_pairs: ipc/2025", result.notes)
+
+    def test_extract_indicadores_uses_labeled_fallback_when_live_fetch_fails(self):
+        df = pl.DataFrame(
+            {
+                "fecha": [datetime.date(2026, 1, 1)],
+                "codigo_indicador": ["uf"],
+                "valor": [39000.0],
+            }
+        )
+        with (
+            patch.object(bcentral_extractor, "fetch_all_history", return_value=(None, None)),
+            patch.object(bcentral_extractor, "generate_fallback_indicators", return_value=df),
+            patch.object(
+                bcentral_extractor.BCentralExtractor,
+                "validate",
+                return_value={"status": "ok"},
+            ),
+        ):
+            result = bcentral_extractor.extract_indicadores()
+
+        self.assertEqual(result.source_mode, "fallback")
+        self.assertEqual(result.source_detail, "generated_fallback")
+        self.assertIn("fallback_due_to_live_fetch_failure", result.notes)
+
+    def test_extract_indicadores_fails_closed_on_validation_error(self):
+        df = pl.DataFrame(
+            {
+                "fecha": [datetime.date(2026, 1, 1)],
+                "codigo_indicador": ["uf"],
+                "valor": [39000.0],
+            }
+        )
+        with (
+            patch.object(bcentral_extractor, "fetch_all_history", return_value=(df, {})),
+            patch.object(
+                bcentral_extractor.BCentralExtractor,
+                "validate",
+                return_value={"status": "error", "errors": ["serie inválida"]},
+            ),
+            self.assertRaisesRegex(SystemExit, "serie inválida"),
+        ):
+            bcentral_extractor.extract_indicadores()
+
 
 class IneIpcExtractorTests(unittest.TestCase):
     """Override de IPC desde la fuente autoritativa INE (issue #43).
@@ -3008,6 +3081,57 @@ class MineducResultadosExtractorExtendedTests(unittest.TestCase):
             self.assertFalse(csv_path.exists())
             self.assertFalse(meta_path.exists())
 
+    def test_fetch_data_uses_labeled_fallback_when_unrar_is_missing(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            raw_dir = Path(tmpdir)
+            response = MagicMock()
+            response.content = b"RAR archive"
+            response.__enter__.return_value = response
+            missing_unrar = str(raw_dir / "unrar-not-installed")
+            with (
+                patch.object(mineduc_resultados_extractor, "RAW_DIR", raw_dir),
+                patch.object(mineduc_resultados_extractor, "ensure_staging_directories"),
+                patch.object(
+                    mineduc_resultados_extractor, "fetch_with_retry", return_value=response
+                ),
+                patch.object(
+                    mineduc_resultados_extractor, "_find_unrar", return_value=missing_unrar
+                ),
+                patch.object(mineduc_resultados_extractor.shutil, "which", return_value=None),
+            ):
+                rows, mode, source_url, notes = mineduc_resultados_extractor.fetch_data()
+
+        self.assertEqual(rows, mineduc_resultados_extractor.FALLBACK_ROWS)
+        self.assertEqual(mode, "fallback")
+        self.assertEqual(source_url, mineduc_resultados_extractor.DOWNLOAD_URL)
+        self.assertTrue(any("RuntimeError: unrar no está disponible" in note for note in notes))
+
+    def test_process_aborts_before_staging_when_validation_fails(self):
+        with (
+            patch.object(
+                mineduc_resultados_extractor,
+                "fetch_data",
+                return_value=(
+                    mineduc_resultados_extractor.FALLBACK_ROWS,
+                    "fallback",
+                    "https://example.test/results.rar",
+                    [],
+                ),
+            ),
+            patch.object(
+                mineduc_resultados_extractor.MineducResultadosExtractor,
+                "validate",
+                return_value={"status": "error", "errors": ["registro inválido"]},
+            ),
+            patch.object(
+                mineduc_resultados_extractor.MineducResultadosExtractor, "write_staging"
+            ) as write_staging,
+            self.assertRaisesRegex(SystemExit, "registro inválido"),
+        ):
+            mineduc_resultados_extractor.process_mineduc_resultados()
+
+        write_staging.assert_not_called()
+
 
 class SinimFinanzasExtractorExtendedTests(unittest.TestCase):
     """Tests extendidos para sinim_finanzas_extractor (54% → +cobertura)."""
@@ -3157,6 +3281,53 @@ class CensoExtractorExtendedTests(unittest.TestCase):
                 self.assertRaises(censo_extractor.BadZipFile),
             ):
                 censo_extractor.fetch_workbook()
+
+    def test_process_censo_writes_validated_staging_and_provenance(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            workbook = root / "censo.xlsx"
+            _write_censo_workbook(workbook)
+            csv_path = root / "censo_comunal.csv"
+            metadata_path = root / "censo_comunal.metadata.json"
+            with (
+                patch.object(censo_extractor, "fetch_workbook", return_value=(workbook, "live")),
+                patch.object(
+                    censo_extractor.CensoExtractor,
+                    "validate",
+                    return_value={"status": "ok"},
+                ),
+                patch.object(censo_extractor, "ensure_staging_directories"),
+                patch.object(censo_extractor, "STAGING_CSV_PATH", str(csv_path)),
+                patch.object(censo_extractor, "METADATA_PATH", str(metadata_path)),
+            ):
+                written_path = censo_extractor.process_censo()
+
+            metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+            self.assertEqual(written_path, str(csv_path))
+            self.assertTrue(csv_path.is_file())
+            self.assertEqual(metadata["dataset"], "censo_comunal")
+            self.assertEqual(metadata["source_mode"], "live")
+            self.assertEqual(metadata["source_detail"], "official_xlsx")
+            self.assertEqual(metadata["record_count"], 1)
+
+    def test_process_censo_aborts_before_staging_when_validation_fails(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            workbook = Path(tmpdir) / "censo.xlsx"
+            _write_censo_workbook(workbook)
+            csv_path = Path(tmpdir) / "censo_comunal.csv"
+            with (
+                patch.object(censo_extractor, "fetch_workbook", return_value=(workbook, "live")),
+                patch.object(
+                    censo_extractor.CensoExtractor,
+                    "validate",
+                    return_value={"status": "error", "errors": ["censo inválido"]},
+                ),
+                patch.object(censo_extractor, "STAGING_CSV_PATH", str(csv_path)),
+                self.assertRaisesRegex(SystemExit, "censo inválido"),
+            ):
+                censo_extractor.process_censo()
+
+            self.assertFalse(csv_path.exists())
 
 
 class CensoHogaresViviendasExtractorExtendedTests(unittest.TestCase):
@@ -3816,6 +3987,45 @@ class PobrezaComunalExtractorTests(unittest.TestCase):
         self.assertEqual(df["codigo_comuna"].dtype, pl.String)
         self.assertEqual(df["codigo_region"].dtype, pl.String)
         self.assertGreater(df.height, 0)
+
+    def test_normalize_rows_fills_missing_optional_fields_with_contract_types(self):
+        from src.extractors.pobreza_extractor import normalize_rows
+
+        df = normalize_rows(
+            [{"codigo_region": "1", "codigo_comuna": "1101", "nombre_comuna": "Iquique"}]
+        )
+
+        self.assertEqual(df["anio"].item(), 2022)
+        self.assertEqual(df["codigo_comuna"].dtype, pl.String)
+        self.assertIsNone(df["tasa"].item())
+        self.assertIsNone(df["limite_inferior"].item())
+        self.assertIsNone(df["limite_superior"].item())
+        self.assertEqual(df["dimension"].item(), "")
+
+    def test_extract_aborts_when_validation_fails(self):
+        from src.extractors import pobreza_extractor
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            with (
+                patch.object(pobreza_extractor, "RAW_DIR", tmpdir),
+                patch.object(
+                    pobreza_extractor,
+                    "fetch_data",
+                    return_value=(
+                        pobreza_extractor.FALLBACK_ROWS,
+                        "fallback",
+                        pobreza_extractor.POBREZA_INGRESOS_URL,
+                        [],
+                    ),
+                ),
+                patch.object(
+                    pobreza_extractor.PobrezaComunalExtractor,
+                    "validate",
+                    return_value={"status": "error", "errors": ["tasa inválida"]},
+                ),
+                self.assertRaisesRegex(SystemExit, "tasa inválida"),
+            ):
+                pobreza_extractor.extract_pobreza_comunal()
 
     def test_normalize_rows_dimensions(self):
         """Las filas de fallback tienen ambas dimensiones (ingresos y multidimensional)."""
