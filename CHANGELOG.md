@@ -12,6 +12,52 @@ son la bitácora automática generada desde los Conventional Commits.
 
 <!-- version list -->
 
+## 1.57.6 - 2026-12-01
+
+### Corregido
+
+- Enforce dataset nullability and census validation
+  ([#271](https://github.com/cortega26/chile-hub/pull/271),
+  [`7ba3626`](https://github.com/cortega26/chile-hub/commit/7ba36264579e532039f484e802870485b6556b6e))
+
+### Mantenimiento
+
+- **ci**: Sync coverage badge from verified tests [skip ci]
+  ([`db65bfa`](https://github.com/cortega26/chile-hub/commit/db65bfa8e46e3636c30403d3503630c4b45ed488))
+
+- **deps**: Bump the codeql-action group with 2 updates
+  ([#263](https://github.com/cortega26/chile-hub/pull/263),
+  [`e9162ea`](https://github.com/cortega26/chile-hub/commit/e9162ea179fe2774d689d111ed5f9926d4ef6c2f))
+
+- **deps**: Sync uv.lock [skip ci] ([#261](https://github.com/cortega26/chile-hub/pull/261),
+  [`09ba90e`](https://github.com/cortega26/chile-hub/commit/09ba90e408de662b99d9d0f46df36a4d5a543dc8))
+
+- **deps**: Sync uv.lock [skip ci] ([#262](https://github.com/cortega26/chile-hub/pull/262),
+  [`8b7fad9`](https://github.com/cortega26/chile-hub/commit/8b7fad9f007db28de3ef41ba53a1a29e3ceb9fc5))
+
+- **deps-dev**: Bump huggingface-hub ([#262](https://github.com/cortega26/chile-hub/pull/262),
+  [`8b7fad9`](https://github.com/cortega26/chile-hub/commit/8b7fad9f007db28de3ef41ba53a1a29e3ceb9fc5))
+
+- **deps-dev**: Bump huggingface-hub from 2.4.0 to 2.5.0 in the python-dev group
+  ([#262](https://github.com/cortega26/chile-hub/pull/262),
+  [`8b7fad9`](https://github.com/cortega26/chile-hub/commit/8b7fad9f007db28de3ef41ba53a1a29e3ceb9fc5))
+
+- **deps-dev**: Bump xlsxwriter ([#261](https://github.com/cortega26/chile-hub/pull/261),
+  [`09ba90e`](https://github.com/cortega26/chile-hub/commit/09ba90e408de662b99d9d0f46df36a4d5a543dc8))
+
+- **deps-dev**: Bump xlsxwriter from 3.3.3 to 3.3.4 in the python-pipeline group
+  ([#261](https://github.com/cortega26/chile-hub/pull/261),
+  [`09ba90e`](https://github.com/cortega26/chile-hub/commit/09ba90e408de662b99d9d0f46df36a4d5a543dc8))
+
+### Documentación
+
+- Add repo-local ub-mode skill
+  ([`18a8e3e`](https://github.com/cortega26/chile-hub/commit/18a8e3e65cd05ee75a8a6428cfca58415e7aeae5))
+
+- Clarify ub-mode skill invocation
+  ([`22ff325`](https://github.com/cortega26/chile-hub/commit/22ff325bf80dd5f0056652870a78407bf862ab1c))
+
+
 ## 1.57.5 - 2026-12-01
 
 ### Corregido
