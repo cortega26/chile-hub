@@ -1,8 +1,10 @@
 import contextlib
 import datetime
+import io
 import json
 import os
 import re
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -5696,6 +5698,523 @@ class HuggingFacePublicationBoundaryTests(unittest.TestCase):
             ],
         )
         self.assertIn("9.8.7", uploaded["commit_message"])
+
+
+class UsageSnapshotBehaviorTests(unittest.TestCase):
+    """Protege el snapshot semanal de uso sin consultar GitHub ni escribir en el repo."""
+
+    def test_fetch_release_stats_counts_only_bundle_downloads(self):
+        from scripts import usage_snapshot
+
+        releases = [
+            {
+                "tag_name": "v1.0.0",
+                "published_at": "2026-01-01T00:00:00Z",
+                "assets": [
+                    {"name": usage_snapshot.BUNDLE_ASSET_NAME, "download_count": 8},
+                    {"name": "checksums.txt", "download_count": 100},
+                ],
+            },
+            {"assets": [{"download_count": 3}]},
+        ]
+        with patch.object(usage_snapshot, "_http_get", return_value=releases) as request:
+            stats = usage_snapshot.fetch_release_stats()
+
+        request.assert_called_once_with(usage_snapshot.RELEASES_URL)
+        self.assertEqual(stats["total_downloads"], 8)
+        self.assertEqual(stats["release_count"], 2)
+        self.assertEqual(stats["releases"][0]["release_total_downloads"], 8)
+        self.assertEqual(stats["releases"][1]["tag_name"], "unknown")
+        self.assertEqual(stats["releases"][1]["release_total_downloads"], 0)
+
+    def test_fetch_release_stats_aborts_when_github_is_unavailable(self):
+        from scripts import usage_snapshot
+
+        with patch.object(usage_snapshot, "_http_get", return_value=None):
+            with self.assertRaisesRegex(SystemExit, "Abortando"):
+                usage_snapshot.fetch_release_stats()
+
+    def test_http_get_decodes_json_and_handles_http_and_connection_errors(self):
+        from urllib.error import HTTPError, URLError
+
+        from scripts import usage_snapshot
+
+        response = MagicMock()
+        response.__enter__.return_value.read.return_value = b'{"releases": []}'
+        with patch("urllib.request.urlopen", return_value=response) as urlopen:
+            self.assertEqual(
+                usage_snapshot._http_get("https://api.example/releases"), {"releases": []}
+            )
+        self.assertEqual(urlopen.call_args.kwargs["timeout"], 30)
+        self.assertEqual(urlopen.call_args.args[0].headers["Accept"], "application/json")
+
+        failures = (
+            (HTTPError("https://api.example", 503, "unavailable", {}, None), "Error HTTP 503"),
+            (URLError("network down"), "Error de conexión"),
+        )
+        for error, expected in failures:
+            with self.subTest(error=type(error).__name__):
+                stderr = io.StringIO()
+                with (
+                    patch("urllib.request.urlopen", side_effect=error),
+                    contextlib.redirect_stderr(stderr),
+                ):
+                    self.assertIsNone(usage_snapshot._http_get("https://api.example/releases"))
+                self.assertIn(expected, stderr.getvalue())
+
+    def test_load_existing_snapshots_handles_absent_corrupt_and_unreadable_files(self):
+        from scripts import usage_snapshot
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = Path(tmpdir) / "snapshots.json"
+            with patch.object(usage_snapshot, "SNAPSHOTS_PATH", path):
+                self.assertEqual(usage_snapshot.load_existing_snapshots(), [])
+                path.write_text("not-json", encoding="utf-8")
+                stderr = io.StringIO()
+                with contextlib.redirect_stderr(stderr):
+                    self.assertEqual(usage_snapshot.load_existing_snapshots(), [])
+                self.assertIn("Advertencia", stderr.getvalue())
+                path.unlink()
+                path.mkdir()
+                stderr = io.StringIO()
+                with contextlib.redirect_stderr(stderr):
+                    self.assertEqual(usage_snapshot.load_existing_snapshots(), [])
+                self.assertIn("Advertencia", stderr.getvalue())
+
+    def test_save_snapshots_atomically_writes_the_documented_payload(self):
+        from scripts import usage_snapshot
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            data_dir = Path(tmpdir) / "normalized"
+            path = data_dir / "usage_snapshots.json"
+            snapshots = [{"date": "2026-12-01", "total_downloads": 12}]
+            with (
+                patch.object(usage_snapshot, "DATA_DIR", data_dir),
+                patch.object(usage_snapshot, "SNAPSHOTS_PATH", path),
+            ):
+                usage_snapshot.save_snapshots(snapshots)
+
+            saved = json.loads(path.read_text(encoding="utf-8"))
+            self.assertEqual(saved["snapshots"], snapshots)
+            self.assertEqual(saved["repo"], "cortega26/chile-hub")
+            self.assertEqual(saved["asset_name"], usage_snapshot.BUNDLE_ASSET_NAME)
+            self.assertTrue(saved["generated_at_utc"].endswith("+00:00"))
+            self.assertFalse(path.with_suffix(".json.tmp").exists())
+
+    def test_take_snapshot_replaces_today_and_keeps_the_history_sorted(self):
+        from scripts import usage_snapshot
+
+        fixed_now = datetime.datetime(2026, 12, 1, 12, tzinfo=datetime.UTC)
+
+        class FixedDateTime:
+            @staticmethod
+            def now(_tz):
+                return fixed_now
+
+        existing = [
+            {"date": "2027-01-01", "total_downloads": 99},
+            {"date": "2026-12-01", "total_downloads": 1},
+            {"date": "2026-01-01", "total_downloads": 4},
+        ]
+        stats = {
+            "total_downloads": 15,
+            "release_count": 2,
+            "releases": [{"tag_name": "v1.0.0"}],
+        }
+        with (
+            patch.object(usage_snapshot, "datetime", FixedDateTime),
+            patch.object(usage_snapshot, "fetch_release_stats", return_value=stats),
+            patch.object(usage_snapshot, "load_existing_snapshots", return_value=existing),
+            patch.object(usage_snapshot, "save_snapshots") as save,
+        ):
+            snapshot = usage_snapshot.take_snapshot()
+
+        self.assertEqual(snapshot["date"], "2026-12-01")
+        self.assertEqual(snapshot["total_downloads"], 15)
+        saved = save.call_args.args[0]
+        self.assertEqual(
+            [entry["date"] for entry in saved], ["2026-01-01", "2026-12-01", "2027-01-01"]
+        )
+        self.assertEqual(sum(entry["date"] == "2026-12-01" for entry in saved), 1)
+
+    def test_take_snapshot_appends_when_today_is_not_in_history(self):
+        from scripts import usage_snapshot
+
+        fixed_now = datetime.datetime(2026, 12, 1, 12, tzinfo=datetime.UTC)
+
+        class FixedDateTime:
+            @staticmethod
+            def now(_tz):
+                return fixed_now
+
+        with (
+            patch.object(usage_snapshot, "datetime", FixedDateTime),
+            patch.object(
+                usage_snapshot,
+                "fetch_release_stats",
+                return_value={
+                    "total_downloads": 5,
+                    "release_count": 1,
+                    "releases": [],
+                },
+            ),
+            patch.object(usage_snapshot, "load_existing_snapshots", return_value=[]),
+            patch.object(usage_snapshot, "save_snapshots") as save,
+        ):
+            snapshot = usage_snapshot.take_snapshot()
+
+        self.assertEqual(save.call_args.args[0], [snapshot])
+
+    def test_main_prints_json_or_a_human_summary(self):
+        from scripts import usage_snapshot
+
+        snapshot = {
+            "date": "2026-12-01",
+            "total_downloads": 15,
+            "release_count": 2,
+        }
+        for argv, expected in (
+            (["usage_snapshot.py", "--json"], '"total_downloads": 15'),
+            (["usage_snapshot.py"], "15 descargas totales"),
+        ):
+            with self.subTest(json_mode="--json" in argv):
+                stdout = io.StringIO()
+                with (
+                    patch.object(usage_snapshot, "take_snapshot", return_value=snapshot),
+                    patch("sys.argv", argv),
+                    patch("sys.stdout", new=stdout),
+                ):
+                    usage_snapshot.main()
+                self.assertIn(expected, stdout.getvalue())
+
+
+class RefreshNotebooksCommandTests(unittest.TestCase):
+    """Prueba la selección de notebooks y el comando efímero sin ejecutar notebooks."""
+
+    def test_refresh_notebook_uses_ephemeral_uv_without_mutating_project_files(self):
+        from scripts import refresh_notebooks
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            notebook = root / "examples" / "demo.ipynb"
+            notebook.parent.mkdir()
+            notebook.write_text("{}", encoding="utf-8")
+            with (
+                patch.object(refresh_notebooks, "ROOT_DIR", root),
+                patch.object(refresh_notebooks.subprocess, "run") as run,
+            ):
+                refresh_notebooks.refresh_notebook(notebook)
+
+        command = run.call_args.args[0]
+        self.assertEqual(command[:3], ["uv", "run", "--no-project"])
+        self.assertIn("--with=chile-hub", command)
+        self.assertIn("--execute", command)
+        self.assertIn("--inplace", command)
+        self.assertEqual(run.call_args.kwargs, {"check": True, "cwd": root})
+
+    def test_refresh_notebook_propagates_execution_failure(self):
+        from scripts import refresh_notebooks
+
+        error = subprocess.CalledProcessError(1, ["uv", "run"])
+        with (
+            patch.object(refresh_notebooks, "ROOT_DIR", ROOT_DIR),
+            patch.object(refresh_notebooks.subprocess, "run", side_effect=error),
+            self.assertRaises(subprocess.CalledProcessError),
+        ):
+            refresh_notebooks.refresh_notebook(ROOT_DIR / "examples" / "demo.ipynb")
+
+    def test_main_reports_empty_and_missing_notebook_sets(self):
+        import io
+
+        from scripts import refresh_notebooks
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            notebook_dir = Path(tmpdir)
+            stderr = io.StringIO()
+            with (
+                patch.object(refresh_notebooks, "NOTEBOOKS_DIR", notebook_dir),
+                contextlib.redirect_stderr(stderr),
+            ):
+                self.assertEqual(refresh_notebooks.main([]), 1)
+            self.assertIn("no se encontraron notebooks", stderr.getvalue())
+
+            missing = notebook_dir / "missing.ipynb"
+            stderr = io.StringIO()
+            with contextlib.redirect_stderr(stderr):
+                self.assertEqual(refresh_notebooks.main([str(missing)]), 1)
+            self.assertIn("no existe", stderr.getvalue())
+
+    def test_main_refreshes_explicit_paths_and_default_sorted_paths(self):
+        from scripts import refresh_notebooks
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            notebook_dir = Path(tmpdir)
+            first = notebook_dir / "01-first.ipynb"
+            second = notebook_dir / "02-second.ipynb"
+            first.write_text("{}", encoding="utf-8")
+            second.write_text("{}", encoding="utf-8")
+            with patch.object(refresh_notebooks, "refresh_notebook") as refresh:
+                output = io.StringIO()
+                with contextlib.redirect_stdout(output):
+                    self.assertEqual(refresh_notebooks.main([str(second)]), 0)
+                refresh.assert_called_once_with(second)
+                self.assertIn("1 notebooks actualizados", output.getvalue())
+
+                refresh.reset_mock()
+                with (
+                    patch.object(refresh_notebooks, "NOTEBOOKS_DIR", notebook_dir),
+                    contextlib.redirect_stdout(io.StringIO()),
+                ):
+                    self.assertEqual(refresh_notebooks.main([]), 0)
+                self.assertEqual(refresh.call_args_list[0].args[0], first)
+                self.assertEqual(refresh.call_args_list[1].args[0], second)
+
+
+class StandaloneGeometryBuildTests(unittest.TestCase):
+    """Ejercita los gates del builder candidate con staging sintético."""
+
+    @staticmethod
+    def _staging(path: Path) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("codigo_region,codigo_comuna\n01,01001\n", encoding="utf-8")
+
+    def _run(self, module, argv, staging, normalized, validation):
+        parquet = normalized / "geometria_comunal.parquet"
+        geojson = normalized / "mapa_comunal.geojson"
+
+        def write_file(_frame, path):
+            Path(path).write_bytes(b"generated")
+
+        with (
+            patch.object(module, "STAGING_CSV_PATH", staging),
+            patch.object(module, "NORMALIZED_DIR", normalized),
+            patch.object(module, "OUTPUT_PATH", parquet),
+            patch.object(module, "OUTPUT_MAPA_PATH", geojson),
+            patch.object(module, "validate_geometria_comunal", return_value=validation),
+            patch.object(
+                module, "write_geometria_comunal_parquet", side_effect=write_file
+            ) as write_parquet,
+            patch.object(module, "write_mapa_comunal_geojson", side_effect=write_file) as write_map,
+            patch("sys.argv", ["build_geometria_comunal.py", *argv]),
+        ):
+            module.main()
+        return write_parquet, write_map
+
+    def test_builder_fetches_then_writes_both_artifacts_and_emits_warnings(self):
+        from scripts import build_geometria_comunal as builder
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            staging = root / "staging" / "geometria.csv"
+            normalized = root / "normalized"
+            self._staging(staging)
+            validation = {"status": "ok", "warnings": ["cobertura parcial"], "errors": []}
+            output = io.StringIO()
+            with patch.object(
+                builder, "process_geometria_comunal", return_value=str(staging)
+            ) as fetch:
+                with contextlib.redirect_stdout(output):
+                    parquet_writer, map_writer = self._run(
+                        builder, [], staging, normalized, validation
+                    )
+
+            fetch.assert_called_once_with()
+            self.assertEqual(parquet_writer.call_args.args[0]["codigo_comuna"].to_list(), ["01001"])
+            self.assertEqual(map_writer.call_args.args[0].height, 1)
+            self.assertIn("WARNING: geometria_comunal: cobertura parcial", output.getvalue())
+            self.assertIn("mapa_comunal: geojson visual escrito", output.getvalue())
+
+    def test_builder_stops_on_empty_fetch_missing_staging_or_failed_validation(self):
+        from scripts import build_geometria_comunal as builder
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            staging = root / "staging" / "geometria.csv"
+            normalized = root / "normalized"
+            with (
+                patch.object(builder, "process_geometria_comunal", return_value=""),
+                patch("sys.argv", ["build_geometria_comunal.py"]),
+                self.assertRaisesRegex(SystemExit, "extracción vacía"),
+            ):
+                builder.main()
+
+            with (
+                patch.object(builder, "STAGING_CSV_PATH", staging),
+                patch("sys.argv", ["build_geometria_comunal.py", "--skip-fetch"]),
+                self.assertRaisesRegex(SystemExit, "no existe"),
+            ):
+                builder.main()
+
+            self._staging(staging)
+            parquet_writer = MagicMock()
+            with (
+                patch.object(builder, "STAGING_CSV_PATH", staging),
+                patch.object(builder, "NORMALIZED_DIR", normalized),
+                patch.object(
+                    builder,
+                    "validate_geometria_comunal",
+                    return_value={
+                        "status": "error",
+                        "warnings": [],
+                        "errors": ["CUT desconocido"],
+                    },
+                ),
+                patch.object(builder, "write_geometria_comunal_parquet", parquet_writer),
+                patch("sys.argv", ["build_geometria_comunal.py", "--skip-fetch"]),
+                self.assertRaisesRegex(SystemExit, "CUT desconocido"),
+            ):
+                builder.main()
+            parquet_writer.assert_not_called()
+
+
+class PipelineStatusEntryPointTests(unittest.TestCase):
+    def test_status_entry_point_prints_and_persists_the_same_report(self):
+        from scripts import pipeline_status
+
+        metadata = {"version": "1.0.0"}
+        output = io.StringIO()
+        with (
+            patch.object(pipeline_status, "load_metadata", return_value=metadata) as load,
+            patch.object(
+                pipeline_status, "build_status_text", return_value="health: ok\n"
+            ) as build,
+            patch.object(pipeline_status, "write_status_markdown_file") as write,
+            contextlib.redirect_stdout(output),
+        ):
+            pipeline_status.main()
+
+        load.assert_called_once_with()
+        build.assert_called_once_with(metadata)
+        write.assert_called_once_with(metadata)
+        self.assertEqual(output.getvalue(), "health: ok\n")
+
+
+class McpServerAdapterTests(unittest.TestCase):
+    """Comprueba el registro y la delegación MCP sin abrir un transporte stdio."""
+
+    def test_build_server_registers_and_delegates_all_read_only_tools(self):
+        import types
+
+        from src.chile_hub import mcp_server
+
+        class RecordingServer:
+            def __init__(self, **kwargs):
+                self.options = kwargs
+                self.tools = {}
+
+            def tool(self, *, name, description):
+                def register(function):
+                    self.tools[name] = function
+                    self.tools[f"{name}:description"] = description
+                    return function
+
+                return register
+
+        mcp_package = types.ModuleType("mcp")
+        mcp_package.__path__ = []
+        server_package = types.ModuleType("mcp.server")
+        server_package.__path__ = []
+        mcpserver_module = types.ModuleType("mcp.server.mcpserver")
+        mcpserver_module.MCPServer = RecordingServer
+        delegates = {
+            "list_datasets": [],
+            "describe_dataset": {"dataset": "comunas"},
+            "get_dataset": {"filas_devueltas": 2},
+            "resolve_comunas": [{"codigo_comuna": "13101"}],
+            "resolve_regiones": [{"codigo_region": "13"}],
+            "resolve_by_coords": [{"matched": True}],
+            "get_indicadores": {"filas_devueltas": 1},
+        }
+        with (
+            patch.dict(
+                sys.modules,
+                {
+                    "mcp": mcp_package,
+                    "mcp.server": server_package,
+                    "mcp.server.mcpserver": mcpserver_module,
+                },
+            ),
+            patch.object(
+                mcp_server, "list_datasets", return_value=delegates["list_datasets"]
+            ) as list_call,
+            patch.object(
+                mcp_server, "describe_dataset", return_value=delegates["describe_dataset"]
+            ) as describe_call,
+            patch.object(
+                mcp_server, "get_dataset", return_value=delegates["get_dataset"]
+            ) as dataset_call,
+            patch.object(
+                mcp_server, "resolve_comunas", return_value=delegates["resolve_comunas"]
+            ) as comunas_call,
+            patch.object(
+                mcp_server, "resolve_regiones", return_value=delegates["resolve_regiones"]
+            ) as regiones_call,
+            patch.object(
+                mcp_server, "resolve_by_coords", return_value=delegates["resolve_by_coords"]
+            ) as coords_call,
+            patch.object(
+                mcp_server, "get_indicadores", return_value=delegates["get_indicadores"]
+            ) as indicators_call,
+        ):
+            server = mcp_server.build_server()
+            self.assertEqual(server.options["name"], "chile-hub")
+            self.assertEqual(
+                {name for name in server.tools if ":description" not in name},
+                {
+                    "list_datasets",
+                    "describe_dataset",
+                    "get_dataset",
+                    "resolve_comunas",
+                    "resolve_regiones",
+                    "resolve_by_coords",
+                    "get_indicadores",
+                },
+            )
+            for name, description in (
+                ("list_datasets", "Lista las capas"),
+                ("get_dataset", "máximo 1000"),
+                ("resolve_by_coords", "coordenadas"),
+            ):
+                self.assertIn(description, server.tools[f"{name}:description"])
+
+            self.assertEqual(server.tools["list_datasets"](), delegates["list_datasets"])
+            self.assertEqual(
+                server.tools["describe_dataset"]("comunas"), delegates["describe_dataset"]
+            )
+            self.assertEqual(
+                server.tools["get_dataset"]("comunas", limite=2), delegates["get_dataset"]
+            )
+            self.assertEqual(
+                server.tools["resolve_comunas"](["Santiago"]), delegates["resolve_comunas"]
+            )
+            self.assertEqual(
+                server.tools["resolve_regiones"](["RM"]), delegates["resolve_regiones"]
+            )
+            self.assertEqual(
+                server.tools["resolve_by_coords"]([[-33.4, -70.6]]), delegates["resolve_by_coords"]
+            )
+            self.assertEqual(
+                server.tools["get_indicadores"]("uf", "2026-01-01", "2026-12-31", 2),
+                delegates["get_indicadores"],
+            )
+
+        list_call.assert_called_once_with()
+        describe_call.assert_called_once_with("comunas")
+        dataset_call.assert_called_once_with("comunas", limite=2)
+        comunas_call.assert_called_once_with(["Santiago"])
+        regiones_call.assert_called_once_with(["RM"])
+        coords_call.assert_called_once_with([[-33.4, -70.6]])
+        indicators_call.assert_called_once_with(
+            codigo="uf", desde="2026-01-01", hasta="2026-12-31", limite=2
+        )
+
+    def test_main_starts_the_constructed_server(self):
+        from src.chile_hub import mcp_server
+
+        server = MagicMock()
+        with patch.object(mcp_server, "build_server", return_value=server):
+            mcp_server.main()
+        server.run.assert_called_once_with()
 
 
 class DatasetSeoTests(unittest.TestCase):

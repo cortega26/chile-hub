@@ -2525,14 +2525,82 @@ class TestSignalIntegrityGuardrailTests(unittest.TestCase):
             report_config = tomllib.load(handle)["tool"]["coverage"]["report"]
         self.assertGreaterEqual(
             report_config.get("fail_under", 0),
-            77,
-            "la cobertura combinada de src/ y scripts/ debe conservar un piso de 77%",
+            80,
+            "la cobertura combinada de src/ y scripts/ debe conservar un piso de 80%",
         )
 
     def test_ci_smokes_mcp_extra(self):
         step = self._step("MCP server smoke (extra [mcp])")
         self.assertIn("--extra mcp", step)
         self.assertIn("build_server", step)
+
+
+class SyncDocsEntryPointBehaviorTests(unittest.TestCase):
+    """Comprueba los dos modos CLI del shim de sincronización de documentación."""
+
+    def test_version_only_syncs_only_version_dependent_blocks(self):
+        import contextlib
+        import io
+
+        from scripts import sync_docs
+
+        with (
+            patch.object(sync_docs, "sync_readme_version_pin_example", return_value=True) as readme,
+            patch.object(sync_docs, "sync_installation_pins", return_value=False) as install,
+            patch("sys.argv", ["sync_docs.py", "--version-only"]),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            sync_docs.main()
+        readme.assert_called_once_with(check_only=False)
+        install.assert_called_once_with(check_only=False)
+
+    def test_check_mode_fails_with_exact_changed_blocks(self):
+        from scripts import sync_docs
+
+        with (
+            patch.object(sync_docs, "sync_readme_version_pin_example", return_value=True),
+            patch.object(sync_docs, "sync_installation_pins", return_value=True),
+            patch("sys.argv", ["sync_docs.py", "--version-only", "--check"]),
+            self.assertRaisesRegex(
+                SystemExit,
+                "sync_readme_version_pin_example, sync_installation_pins",
+            ),
+        ):
+            sync_docs.main()
+
+    def test_full_sync_check_passes_when_all_blocks_are_current(self):
+        import contextlib
+        import io
+
+        from scripts import sync_docs
+
+        output = io.StringIO()
+        with (
+            patch.object(sync_docs, "sync_readme_layers_table", return_value=False) as layers,
+            patch.object(sync_docs, "sync_all_docs", return_value=[]) as docs,
+            patch("sys.argv", ["sync_docs.py", "--check"]),
+            contextlib.redirect_stdout(output),
+        ):
+            sync_docs.main()
+        layers.assert_called_once_with(check_only=True)
+        docs.assert_called_once_with(check_only=True)
+        self.assertIn("README.md y AGENTS.md al día", output.getvalue())
+
+    def test_full_sync_reports_generated_changes(self):
+        import contextlib
+        import io
+
+        from scripts import sync_docs
+
+        output = io.StringIO()
+        with (
+            patch.object(sync_docs, "sync_readme_layers_table", return_value=True),
+            patch.object(sync_docs, "sync_all_docs", return_value=["sync_readme_test_count"]),
+            patch("sys.argv", ["sync_docs.py"]),
+            contextlib.redirect_stdout(output),
+        ):
+            sync_docs.main()
+        self.assertIn("sync_readme_layers_table, sync_readme_test_count", output.getvalue())
 
 
 class LandingPublicationRegistryTests(unittest.TestCase):
