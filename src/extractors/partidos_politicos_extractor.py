@@ -15,7 +15,6 @@ Plan 023 · Ola B. Solo datos institucionales públicos; sin datos personales.
 
 import datetime
 import html
-import json
 import os
 import re
 import sys
@@ -40,10 +39,12 @@ try:
     )
     from src.extractors.http_utils import fetch_with_retry
     from src.extractors.region_utils import norm_text
+    from src.extractors.source_adapter import load_published_snapshot
 except ModuleNotFoundError:
     from base import BaseExtractor, ensure_staging_directories, write_staging_csv_atomic
     from http_utils import fetch_with_retry
     from region_utils import norm_text
+    from source_adapter import load_published_snapshot
 
 DATA_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "../../data"))
 RAW_DIR = os.path.join(DATA_DIR, "raw")
@@ -292,45 +293,6 @@ class PartidosPoliticosExtractor(BaseExtractor):
         return write_staging_csv_atomic(df, STAGING_CSV_PATH, METADATA_PATH, metadata)
 
 
-def _load_published_snapshot() -> pl.DataFrame | None:
-    """Return the last published roster only when registry policy permits retention."""
-    data_dir = Path(DATA_DIR)
-    normalized_dir = data_dir / "normalized"
-    registry_path = data_dir / "source_registry.json"
-    catalog_path = normalized_dir / "dataset_catalog.json"
-    parquet_path = normalized_dir / "partidos_politicos.parquet"
-    if not all(path.is_file() for path in (registry_path, catalog_path, parquet_path)):
-        return None
-
-    try:
-        registry = json.loads(registry_path.read_text(encoding="utf-8"))
-        catalog = json.loads(catalog_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return None
-
-    policy_allows_fallback = any(
-        entry.get("dataset") == "partidos_politicos"
-        and entry.get("fallback_policy") == "fallback_to_last_snapshot"
-        and entry.get("fallback_allowed") is True
-        for entry in registry
-    )
-    previous = next(
-        (
-            entry
-            for entry in catalog.get("datasets", [])
-            if entry.get("dataset") == "partidos_politicos"
-        ),
-        None,
-    )
-    if not policy_allows_fallback or not previous or not previous.get("refreshed_at_utc"):
-        return None
-
-    frame = pl.read_parquet(parquet_path)
-    if frame.height != previous.get("record_count"):
-        raise ValueError("El Parquet publicado de partidos no coincide con el catálogo previo")
-    return frame
-
-
 def process_partidos_politicos() -> str:
     """Ejecuta el extractor standalone (invocado desde el Makefile)."""
     ensure_staging_directories()
@@ -346,7 +308,7 @@ def process_partidos_politicos() -> str:
     try:
         raw = extractor.fetch()
     except (OSError, requests.RequestException) as exc:
-        df = _load_published_snapshot()
+        df = load_published_snapshot("partidos_politicos", DATA_DIR)
         if df is None:
             raise
         source_mode = "fallback"

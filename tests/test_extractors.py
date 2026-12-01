@@ -4577,6 +4577,118 @@ class AutoridadesElectasExtractorTests(unittest.TestCase):
         self.assertIs(autoridades_electas_extractor.SCHEMA, autoridades_shared.SCHEMA)
         self.assertIs(autoridades_locales_extractor.SCHEMA, autoridades_shared.SCHEMA)
 
+    def test_process_uses_published_snapshot_when_allowed_live_source_fails(self):
+        from src.builders.publication_gate import evaluate_holds
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            data_dir = Path(tmpdir)
+            normalized = data_dir / "normalized"
+            staging = data_dir / "staging"
+            raw = data_dir / "raw"
+            normalized.mkdir()
+            staging.mkdir()
+            raw.mkdir()
+            rows = []
+            for index in range(autoridades_electas_extractor.EXPECTED_DIPUTADOS):
+                row = dict.fromkeys(autoridades_electas_extractor.SCHEMA)
+                row.update(
+                    {
+                        "id_autoridad": f"diputado_{index}",
+                        "nombre": f"Diputado {index}",
+                        "cargo": "diputado",
+                        "institucion": "Cámara",
+                        "periodo_inicio": "2026-03-11",
+                        "periodo_fin": "2030-03-10",
+                        "estado_mandato": "vigente",
+                        "fuente": "Cámara",
+                        "url_fuente": autoridades_electas_extractor.DIPUTADOS_URL,
+                        "fecha_consulta": "2026-11-08",
+                    }
+                )
+                rows.append(row)
+            frame = pl.DataFrame(rows, schema=autoridades_electas_extractor.SCHEMA)
+            frame.write_parquet(normalized / "autoridades_electas.parquet")
+            registry = [
+                {
+                    "dataset": "autoridades_electas",
+                    "publication_track": "stable_publishable",
+                    "public_bundle_eligible": True,
+                    "fallback_policy": "fallback_to_last_snapshot",
+                    "fallback_allowed": True,
+                }
+            ]
+            (data_dir / "source_registry.json").write_text(json.dumps(registry), encoding="utf-8")
+            (normalized / "dataset_catalog.json").write_text(
+                json.dumps(
+                    {
+                        "datasets": [
+                            {
+                                "dataset": "autoridades_electas",
+                                "record_count": frame.height,
+                                "refreshed_at_utc": "2026-11-08T16:29:23+00:00",
+                            }
+                        ]
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            with (
+                patch.object(autoridades_electas_extractor, "DATA_DIR", tmpdir),
+                patch.object(autoridades_electas_extractor, "RAW_DIR", str(raw)),
+                patch.object(autoridades_electas_extractor, "STAGING_DIR", str(staging)),
+                patch.object(
+                    autoridades_electas_extractor,
+                    "STAGING_CSV_PATH",
+                    str(staging / "autoridades_electas.csv"),
+                ),
+                patch.object(
+                    autoridades_electas_extractor,
+                    "METADATA_PATH",
+                    str(staging / "autoridades_electas.metadata.json"),
+                ),
+                patch.object(autoridades_electas_extractor, "ensure_staging_directories"),
+                patch.object(
+                    autoridades_electas_extractor.AutoridadesElectasExtractor,
+                    "fetch",
+                    side_effect=HTTPError("503 Service Unavailable"),
+                ),
+            ):
+                autoridades_electas_extractor.process_autoridades_electas()
+
+            metadata = json.loads((staging / "autoridades_electas.metadata.json").read_text())
+            staged = pl.read_csv(staging / "autoridades_electas.csv")
+            holds = evaluate_holds(
+                {"autoridades_electas": metadata},
+                registry,
+                str(normalized),
+            )
+
+        self.assertEqual(metadata["source_mode"], "fallback")
+        self.assertEqual(metadata["source_detail"], "published_snapshot_recovery")
+        self.assertEqual(metadata["record_count"], autoridades_electas_extractor.EXPECTED_DIPUTADOS)
+        self.assertEqual(staged["id_autoridad"].to_list(), frame["id_autoridad"].to_list())
+        self.assertIn("autoridades_electas", holds)
+        self.assertFalse(holds["autoridades_electas"].cap_applies)
+
+    def test_process_fails_closed_when_no_published_snapshot_exists(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            data_dir = Path(tmpdir)
+            (data_dir / "staging").mkdir()
+            (data_dir / "raw").mkdir()
+            with (
+                patch.object(autoridades_electas_extractor, "DATA_DIR", tmpdir),
+                patch.object(autoridades_electas_extractor, "RAW_DIR", str(data_dir / "raw")),
+                patch.object(autoridades_electas_extractor, "ensure_staging_directories"),
+                patch.object(
+                    autoridades_electas_extractor.AutoridadesElectasExtractor,
+                    "fetch",
+                    side_effect=HTTPError("503 Service Unavailable"),
+                ),
+                self.assertRaises(HTTPError),
+            ):
+                autoridades_electas_extractor.process_autoridades_electas()
+
 
 # Compact alias for the offline multi-source regression fixtures below.
 local = autoridades_locales_extractor
