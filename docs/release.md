@@ -32,9 +32,35 @@ Usa Conventional Commits:
   publican por defecto.
 
 La versión canónica del software es `project.version` en `pyproject.toml`.
-`python-semantic-release` la actualiza, crea un Git tag, crea un GitHub
-Release, compila el wheel y la source distribution, y publica a través de
-PyPI Trusted Publishing.
+`python-semantic-release` la actualiza y crea el tag `vX.Y.Z`. El workflow publica
+el paquete en PyPI Trusted Publishing y crea un GitHub Release estable con ese
+mismo tag y versión. Por lo tanto, PyPI, el tag y el GitHub Release de software
+deben coincidir exactamente.
+
+### Versiones de datos
+
+Las actualizaciones de datos usan releases inmutables con tags
+`data-<fecha-UTC>-<run-id>-<12 caracteres del SHA-256 del bundle>`. Cada una
+incluye el bundle, su checksum SHA-256, la fecha de generación y la procedencia
+del run y commit que pasó el perfil `publication` con `require_live`. Los
+snapshots no cambian la versión SemVer del paquete. Los campos `version` dentro de los artefactos
+describen el software que los construyó; el tag `data-*` es la identidad del
+contenido de datos.
+
+Las releases `data-*` no se marcan como **Latest** en GitHub. La etiqueta
+**Latest** y la ruta `releases/latest` quedan reservadas para el software. El
+cliente `ChileHubDataManager(data_version="latest")` busca la release `data-*`
+más reciente que tenga bundle y checksum válidos; durante la migración, antes de
+que exista la primera, usa el bundle del GitHub Release de software vigente.
+Una versión de datos explícita acepta tanto un tag `data-*` como un tag de
+software `vX.Y.Z` existente.
+
+Cada GitHub Release de software conserva siempre el último bundle verificado
+para no romper versiones instaladas del cliente que todavía descargan
+`releases/latest`. Si la corrida de release no trae un artefacto publicable,
+reutiliza el bundle de la última release `data-*` o, antes del primer snapshot,
+el del release de software previo. Si no hay bundle verificado disponible, el
+workflow no publica una nueva versión en PyPI.
 
 ## TestPyPI
 
@@ -53,10 +79,11 @@ que los release candidates incluyen la señal de cobertura usada localmente.
 
 ## Producción PyPI
 
-El flujo `PyPI Release` se ejecuta al hacer push a `main`. Omite los commits
-con `[skip ci]`, calcula la siguiente versión a partir de Conventional Commits,
-publica a través de OIDC Trusted Publishing y adjunta el paquete de datos
-verificado más reciente junto con los metadatos al GitHub Release.
+El flujo `PyPI Release` corre tras un `Pipeline Check` exitoso en `main` o por
+dispatch manual. Omite los commits con `[skip ci]` y calcula la siguiente versión
+de software a partir de Conventional Commits. Una release nueva mantiene el
+orden: tag y commit SemVer, verificación del bundle compatible, publicación en
+PyPI y GitHub Release estable con la misma versión y los assets de datos.
 
 ## Actualizaciones solo de datos
 
@@ -69,6 +96,12 @@ chore(data): daily refresh [skip ci]
 ```
 
 Estos commits no crean una nueva versión en PyPI.
+
+Cuando el run de datos fue publication-grade, `PyPI Release` publica además una
+release `data-*` apuntando al commit fuente. Si esa corrida se dispara de nuevo,
+el tag determinista permite completar los assets sin crear otra identidad. Los
+errores de una fuente no promueven snapshots degradados ni mueven el canal de
+datos `latest`.
 
 ## Notas de release legibles para humanos
 

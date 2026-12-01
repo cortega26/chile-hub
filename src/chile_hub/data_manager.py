@@ -23,6 +23,7 @@ from .exceptions import ChileHubDataError
 DEFAULT_REPOSITORY = "cortega26/chile-hub"
 DEFAULT_BUNDLE_NAME = "chile-hub-publishable-bundle.zip"
 DEFAULT_CHECKSUM_NAME = "chile-hub-publishable-bundle.zip.sha256"
+DATA_RELEASE_PREFIX = "data-"
 ENV_CACHE_DIR = "CHILE_HUB_CACHE_DIR"
 ENV_DISABLE_UPDATE_CHECK = "CHILE_HUB_NO_UPDATE_CHECK"
 ENV_LANGUAGE = "CHILE_HUB_LANG"
@@ -43,6 +44,13 @@ class ChileHubUpdateWarning(UserWarning):
 
 
 class ChileHubDataManager:
+    """Download and verify versioned data bundles from GitHub Releases.
+
+    ``data_version="latest"`` follows the immutable ``data-*`` channel and
+    falls back to the latest software release until that channel is seeded.
+    Explicit values resolve an exact data or software release tag.
+    """
+
     def __init__(
         self,
         *,
@@ -317,12 +325,55 @@ class ChileHubDataManager:
         )
 
     def _resolve_release(self, *, timeout: float = 30) -> dict[str, Any]:
-        suffix = (
-            "releases/latest"
-            if self.data_version == "latest"
-            else f"releases/tags/{self.data_version}"
-        )
-        url = f"https://api.github.com/repos/{self.repository}/{suffix}"
+        base_url = f"https://api.github.com/repos/{self.repository}/releases"
+        if self.data_version == "latest":
+            url = f"{base_url}?per_page=100"
+            response = self.session.get(
+                url,
+                headers={"Accept": "application/vnd.github+json"},
+                timeout=timeout,
+            )
+            if response.status_code != 200:
+                raise ChileHubDataError(
+                    f"Could not resolve the latest chile-hub data release from {url}: "
+                    f"HTTP {response.status_code}"
+                )
+            releases = response.json()
+            if not isinstance(releases, list):
+                raise ChileHubDataError(f"GitHub releases response from {url} must be a list")
+
+            data_releases = []
+            for release in releases:
+                if not isinstance(release, dict):
+                    continue
+                tag_name = release.get("tag_name")
+                published_at = release.get("published_at")
+                if (
+                    isinstance(tag_name, str)
+                    and tag_name.startswith(DATA_RELEASE_PREFIX)
+                    and not release.get("draft", False)
+                    and not release.get("prerelease", False)
+                    and isinstance(published_at, str)
+                    and self._has_bundle_assets(release)
+                ):
+                    try:
+                        published = datetime.fromisoformat(published_at.replace("Z", "+00:00"))
+                    except ValueError:
+                        continue
+                    if published.tzinfo is None:
+                        continue
+                    data_releases.append((published.astimezone(UTC), release))
+
+            if data_releases:
+                return max(data_releases, key=lambda item: item[0])[1]
+
+            # Transitional compatibility: before the first immutable data
+            # snapshot exists, older clients and installations still use the
+            # current software release as their data source.
+            url = f"{base_url}/latest"
+        else:
+            url = f"{base_url}/tags/{self.data_version}"
+
         response = self.session.get(
             url,
             headers={"Accept": "application/vnd.github+json"},
@@ -334,6 +385,11 @@ class ChileHubDataManager:
                 f"from {url}: HTTP {response.status_code}"
             )
         return response.json()  # type: ignore[no-any-return]  # requests.Response.json → dict en runtime
+
+    @classmethod
+    def _has_bundle_assets(cls, release: dict[str, Any]) -> bool:
+        assets = cls._assets_by_name(release)
+        return DEFAULT_BUNDLE_NAME in assets and DEFAULT_CHECKSUM_NAME in assets
 
     @staticmethod
     def _assets_by_name(release: dict[str, Any]) -> dict[str, ReleaseAsset]:

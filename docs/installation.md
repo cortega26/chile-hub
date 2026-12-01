@@ -47,21 +47,23 @@ from chile_hub import ChileHub
 hub = ChileHub(data_dir="data/normalized")
 ```
 
-## Fijación de versión
+## Versiones de software y datos
 
 <!-- START_INSTALLATION_PIN -->
 
-Fija la versión del paquete con pip:
+Fija la versión del software con pip:
 
 ```bash
 pip install chile-hub==1.57.6
 ```
 
-Fija los datos seleccionando el tag de release correspondiente al actualizar la caché:
+Actualiza la caché al snapshot de datos verificado más reciente:
 
 ```bash
-chile-hub cache update --data-version v1.57.6
+chile-hub cache update --data-version latest
 ```
+
+Para reproducibilidad, sustituye `latest` por el tag `data-*` exacto del snapshot en [GitHub Releases](https://github.com/cortega26/chile-hub/releases). La versión de datos no se deriva de la versión de PyPI.
 
 <!-- END_INSTALLATION_PIN -->
 

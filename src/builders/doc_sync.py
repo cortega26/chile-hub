@@ -140,8 +140,10 @@ def sync_readme_version_pin_example(check_only=False):
         "> ```\n"
         f"> chile-hub=={version}\n"
         "> ```\n"
-        "> El bundle de datos se publica con cada release. La API del módulo `ChileHub` sigue\n"
-        "> versionado semántico: cambios de interfaz pública solo en _major releases_."
+        "> Esta versión SemVer identifica el software. Los snapshots de datos tienen IDs `data-*`\n"
+        '> independientes; `ChileHub(data_version="latest")` sigue el canal de datos. Cada\n'
+        "> release de software conserva un bundle verificado para compatibilidad. La API de\n"
+        "> `ChileHub` cambia de forma incompatible solo en _major releases_."
     )
     return replace_delimited_block(
         README_PATH, "VERSION_PIN_EXAMPLE", body, check_only=check_only, separator="\n"
@@ -149,22 +151,25 @@ def sync_readme_version_pin_example(check_only=False):
 
 
 def sync_installation_pins(check_only=False):
-    """Pines de versión (paquete y datos) en docs/installation.md desde pyproject.toml.
+    """Pines de software y canal de datos en docs/installation.md.
 
     Sin esto, la página de instalación recomendaba una versión de decenas de
-    releases atrás (1.15.0 con el paquete en 1.44.x; Plan 127).
+    releases atrás (1.15.0 con el paquete en 1.44.x; Plan 127). El tag del
+    paquete no determina el snapshot de datos (ADR-026).
     """
     version = read_project_version(ROOT_DIR)
     body = (
-        "Fija la versión del paquete con pip:\n\n"
+        "Fija la versión del software con pip:\n\n"
         "```bash\n"
         f"pip install chile-hub=={version}\n"
         "```\n\n"
-        "Fija los datos seleccionando el tag de release correspondiente al "
-        "actualizar la caché:\n\n"
+        "Actualiza la caché al snapshot de datos verificado más reciente:\n\n"
         "```bash\n"
-        f"chile-hub cache update --data-version v{version}\n"
-        "```"
+        "chile-hub cache update --data-version latest\n"
+        "```\n\n"
+        "Para reproducibilidad, sustituye `latest` por el tag `data-*` exacto "
+        "del snapshot en [GitHub Releases](https://github.com/cortega26/chile-hub/releases). "
+        "La versión de datos no se deriva de la versión de PyPI."
     )
     return replace_delimited_block(
         INSTALLATION_PATH,
@@ -270,6 +275,9 @@ _AGENTS_TEST_DESCRIPTIONS = {
     "test_data_manager.py": (
         "Unit tests de `ChileHubDataManager` y contrato de caché de geometría — sin "
         "`data/normalized/` (TC-07: extraídos de `test_chile_hub.py`)"
+    ),
+    "test_release_data_snapshot.py": (
+        "Identidad, procedencia publication-grade y checksum de snapshots de datos inmutables"
     ),
     "test_phase1_characterization.py": (
         "Arnés de caracterización Phase 1: staging sintético offline, equivalencia "

@@ -103,6 +103,9 @@ DuckDB-WASM, sin instalar nada):
 
 La primera ejecución descarga el bundle validado desde GitHub Releases, verifica su
 integridad SHA256 y lo deja en cache local; a partir de ahí todo corre contra el cache.
+`latest` sigue el snapshot de datos verificado más reciente (`data-*`), separado de la
+versión SemVer del paquete. Para fijar un snapshot exacto, usa su tag con
+`chile-hub cache update --data-version` (ver [Versiones de software y datos](docs/installation.md#versiones-de-software-y-datos)).
 La comprobación semanal de novedades no envía datos de uso y se desactiva con
 `CHILE_HUB_NO_UPDATE_CHECK=1` (`CHILE_HUB_LANG=es|en` elige el idioma del aviso).
 
@@ -139,8 +142,10 @@ chile-hub cache clear      # Liberar espacio
 > ```
 > chile-hub==1.57.6
 > ```
-> El bundle de datos se publica con cada release. La API del módulo `ChileHub` sigue
-> versionado semántico: cambios de interfaz pública solo en _major releases_.
+> Esta versión SemVer identifica el software. Los snapshots de datos tienen IDs `data-*`
+> independientes; `ChileHub(data_version="latest")` sigue el canal de datos. Cada
+> release de software conserva un bundle verificado para compatibilidad. La API de
+> `ChileHub` cambia de forma incompatible solo en _major releases_.
 <!-- END_VERSION_PIN_EXAMPLE -->
 
 ---
@@ -187,10 +192,10 @@ El mismo estado se publica en el sitio, con historial de builds y detalle por ca
 ### Respaldo adicional
 
 <!-- START_TEST_COUNT -->
-- **1607 tests** (`pytest --collect-only`) que validan extracción, contratos e integridad de datos.
+- **1616 tests** (`pytest --collect-only`) que validan extracción, contratos e integridad de datos.
 <!-- END_TEST_COUNT -->
 <!-- START_ADR_COUNT -->
-- **25 ADRs** ([`docs/adr/`](docs/adr/)) que documentan cada decisión de arquitectura con su contexto, consecuencias y tradeoffs — no solo el "qué", sino el "por qué".
+- **26 ADRs** ([`docs/adr/`](docs/adr/)) que documentan cada decisión de arquitectura con su contexto, consecuencias y tradeoffs — no solo el "qué", sino el "por qué".
 <!-- END_ADR_COUNT -->
 - **Drift monitoreado:** todos los datasets bajo vigilancia de deriva de esquema; cualquier
   cambio en la fuente se detecta y registra ([`drift_report.md`](data/normalized/drift_report.md)).
@@ -604,8 +609,9 @@ make verify-landing     # Pruebas de humo de landing page con Playwright
 > [Carriles de extracción](docs/extraction-lanes.md).
 
 > El ZIP publicable no se versiona: `make build` lo genera localmente y el
-> sitio lo descarga desde el asset del último GitHub Release. Para clones más
-> livianos: `git clone --filter=blob:none https://github.com/cortega26/chile-hub`.
+> sitio lo descarga desde el asset del último GitHub Release de software. Los
+> refresh de datos se identifican por separado con tags `data-*`. Para clones
+> más livianos: `git clone --filter=blob:none https://github.com/cortega26/chile-hub`.
 
 Para entender la arquitectura, las reglas no negociables y el flujo de trabajo, revisa
 [`AGENTS.md`](./AGENTS.md); el punto de partida rápido es

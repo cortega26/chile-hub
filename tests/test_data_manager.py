@@ -40,6 +40,111 @@ from chile_hub.geo import acquire_geometry, load_geometry, validate_geometry
 class ChileHubDataManagerUnitTests(unittest.TestCase):
     """Tests unitarios para métodos internos de ChileHubDataManager."""
 
+    def test_latest_resolves_newest_data_snapshot_not_newest_software_release(self):
+        """El canal latest de datos ignora releases de software con mayor SemVer."""
+        response = Mock()
+        response.status_code = 200
+        response.json.return_value = [
+            {"tag_name": "v1.58.0", "assets": []},
+            {"tag_name": "data-20261202-incomplete", "assets": []},
+            {
+                "tag_name": "data-20261203-draft",
+                "draft": True,
+                "assets": [
+                    {
+                        "name": "chile-hub-publishable-bundle.zip",
+                        "browser_download_url": "https://example.com/draft.zip",
+                    },
+                    {
+                        "name": "chile-hub-publishable-bundle.zip.sha256",
+                        "browser_download_url": "https://example.com/draft.zip.sha256",
+                    },
+                ],
+            },
+            {
+                "tag_name": "data-20261201-123456789-a1b2c3d4e5f6",
+                "published_at": "2026-12-01T10:00:00Z",
+                "assets": [
+                    {
+                        "name": "chile-hub-publishable-bundle.zip",
+                        "browser_download_url": "https://example.com/bundle.zip",
+                    },
+                    {
+                        "name": "chile-hub-publishable-bundle.zip.sha256",
+                        "browser_download_url": "https://example.com/bundle.zip.sha256",
+                    },
+                ],
+            },
+            {
+                "tag_name": "data-20261204-123456790-b2c3d4e5f6a1",
+                "published_at": "2026-12-04T10:00:00Z",
+                "assets": [
+                    {
+                        "name": "chile-hub-publishable-bundle.zip",
+                        "browser_download_url": "https://example.com/newer-bundle.zip",
+                    },
+                    {
+                        "name": "chile-hub-publishable-bundle.zip.sha256",
+                        "browser_download_url": "https://example.com/newer-bundle.zip.sha256",
+                    },
+                ],
+            },
+            {"tag_name": "v1.57.6", "assets": []},
+        ]
+        session = Mock()
+        session.get.return_value = response
+
+        manager = ChileHubDataManager(session=session)
+
+        release = manager._resolve_release()
+
+        self.assertEqual(release["tag_name"], "data-20261204-123456790-b2c3d4e5f6a1")
+        self.assertEqual(
+            session.get.call_args.args[0],
+            "https://api.github.com/repos/cortega26/chile-hub/releases?per_page=100",
+        )
+
+    def test_latest_falls_back_to_legacy_latest_release_before_data_channel_is_seeded(self):
+        """Una instalación existente sigue funcionando antes de crear el primer data release."""
+        releases_response = Mock()
+        releases_response.status_code = 200
+        releases_response.json.return_value = [{"tag_name": "v1.57.0", "assets": []}]
+        latest_response = Mock()
+        latest_response.status_code = 200
+        latest_response.json.return_value = {"tag_name": "v1.57.0", "assets": []}
+        session = Mock()
+        session.get.side_effect = [releases_response, latest_response]
+
+        release = ChileHubDataManager(session=session)._resolve_release()
+
+        self.assertEqual(release["tag_name"], "v1.57.0")
+        self.assertEqual(
+            [call.args[0] for call in session.get.call_args_list],
+            [
+                "https://api.github.com/repos/cortega26/chile-hub/releases?per_page=100",
+                "https://api.github.com/repos/cortega26/chile-hub/releases/latest",
+            ],
+        )
+
+    def test_explicit_data_version_resolves_immutable_release_tag(self):
+        """Las versiones explícitas de datos resuelven el tag exacto solicitado."""
+        response = Mock()
+        response.status_code = 200
+        response.json.return_value = {"tag_name": "data-20261201-123456789-a1b2c3d4e5f6"}
+        session = Mock()
+        session.get.return_value = response
+
+        release = ChileHubDataManager(
+            data_version="data-20261201-123456789-a1b2c3d4e5f6", session=session
+        )._resolve_release()
+
+        self.assertEqual(release["tag_name"], "data-20261201-123456789-a1b2c3d4e5f6")
+        self.assertEqual(
+            session.get.call_args.args[0],
+            "https://api.github.com/repos/cortega26/chile-hub/releases/tags/"
+            "data-20261201-123456789-a1b2c3d4e5f6",
+        )
+
     def test_sha256_static_method(self):
         """_sha256() retorna el hash SHA-256 correcto para un archivo."""
         with tempfile.NamedTemporaryFile(delete=False, suffix=".txt") as f:
@@ -69,7 +174,22 @@ class ChileHubDataManagerUnitTests(unittest.TestCase):
         """La caché latest consulta una vez por semana y avisa en español por defecto."""
         response = Mock()
         response.status_code = 200
-        response.json.return_value = {"tag_name": "v9.9.9"}
+        response.json.return_value = [
+            {
+                "tag_name": "data-20261201-123456789-a1b2c3d4e5f6",
+                "published_at": "2026-12-01T10:00:00Z",
+                "assets": [
+                    {
+                        "name": "chile-hub-publishable-bundle.zip",
+                        "browser_download_url": "https://example.com/bundle.zip",
+                    },
+                    {
+                        "name": "chile-hub-publishable-bundle.zip.sha256",
+                        "browser_download_url": "https://example.com/bundle.zip.sha256",
+                    },
+                ],
+            }
+        ]
         session = Mock()
         session.get.return_value = response
 
@@ -97,7 +217,7 @@ class ChileHubDataManagerUnitTests(unittest.TestCase):
             self.assertEqual(session.get.call_args.kwargs["timeout"], 3)
             self.assertEqual(
                 json.loads(manager.update_check_path.read_text(encoding="utf-8"))["latest_tag"],
-                "v9.9.9",
+                "data-20261201-123456789-a1b2c3d4e5f6",
             )
 
     def test_ready_cache_skips_update_check_before_week_has_elapsed(self):

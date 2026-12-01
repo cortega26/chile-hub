@@ -1,5 +1,9 @@
 # Política de Versionamiento para chile-hub
 
+> Para el contrato operativo de tags, assets, fallback y canal `latest`, ver
+> [ADR-026](adr/ADR-026-versiones-independientes-de-software-y-datos.md) y
+> [Proceso de release](release.md).
+
 Este documento establece la política oficial de versionamiento para el proyecto `chile-hub`. Define el uso de **Semantic Versioning (SemVer 2.0.0)** y aclara la distinción entre actualizaciones de software/esquema y actualizaciones de datos en bruto.
 
 ---
@@ -53,6 +57,8 @@ Es fundamental separar la versión de la base de código y estructura (SemVer) d
 - Ocurre de forma continua mediante ejecuciones programadas del pipeline de extracción y compilación (vía GitHub Actions).
 - **No cambia la versión SemVer del software**, pero actualiza el timestamp `refreshed_at_utc` en el archivo `metadata.json` correspondiente de cada dataset en `data/staging/` y en `dataset_catalog.json`.
 - La frescura operativa se monitoriza mediante el CLI (`chile-hub health`) y los metadatos dinámicos generados en `pipeline_metadata.json`, los cuales reflejan en vivo el estado y alertas de frescura sin necesidad de lanzar una nueva versión de código.
+- Cada bundle de datos publicable se distribuye como una release inmutable `data-*`, identificada por fecha UTC, run de GitHub Actions y hash del bundle. La CLI y `ChileHub(data_version="latest")` resuelven ese canal; se puede fijar un snapshot usando su tag exacto.
+- Los tags `data-*` no son GitHub **Latest**. Ese puntero queda reservado para el GitHub Release de software `vX.Y.Z`, que debe coincidir con la versión publicada en PyPI.
 
 ---
 
@@ -61,12 +67,14 @@ Es fundamental separar la versión de la base de código y estructura (SemVer) d
 1. **Escribir commits convencionales**: `fix:` publica PATCH, `feat:` publica
    MINOR y `feat!:` o `BREAKING CHANGE:` publica MAJOR.
 2. **Publicación automática**: El workflow `PyPI Release` calcula la siguiente
-   versión, actualiza `pyproject.toml`, crea el tag `vX.Y.Z`, genera GitHub
-   Release y publica wheel/sdist en PyPI con Trusted Publishing.
+   versión, actualiza `pyproject.toml`, crea el tag `vX.Y.Z`, publica wheel/sdist
+   en PyPI con Trusted Publishing y crea el GitHub Release estable con ese
+   mismo número. El release de software siempre conserva un bundle verificado.
 3. **Sincronización de artefactos**: Al correr `make build` (que ejecuta
    `src/build_dev_db.py`), el pipeline lee `pyproject.toml` usando `tomllib`,
    inyecta la versión en los metadatos normalizados (`pipeline_metadata.json` y
    `hub_bundle.json`) y actualiza el badge HTML en la landing page `index.html`.
-4. **Datos publicados como assets**: El release adjunta el bundle verificado,
-   su `.sha256` y metadatos livianos. Las actualizaciones diarias de datos no
-   crean una nueva versión PyPI por sí solas.
+4. **Datos publicados de forma independiente**: Cada corrida publication-grade
+   crea una release inmutable `data-*` con bundle, `.sha256` y procedencia. No
+   incrementa PyPI ni desplaza el GitHub Release **Latest**. Las actualizaciones
+   diarias de datos no crean una nueva versión PyPI por sí solas.

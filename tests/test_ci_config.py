@@ -641,11 +641,10 @@ class AdoptionBadgeGuardrailTests(unittest.TestCase):
 
         El run que dispara PyPI Release es casi siempre `push`, y esos
         construyen con perfil `readiness`; los artefactos publication-grade
-        vienen de `schedule`/`workflow_dispatch`, que rara vez coinciden con
-        commits publicables. Sin fallback, la condicion `ready == 'true'` nunca
-        se cumple — de hecho ningun release del proyecto llego a tener assets
-        adjuntos. El fallback nunca debe relajar el criterio: solo acepta
-        `verification_profile == publication` con `require_live`.
+        vienen de `schedule`/`workflow_dispatch`. Un artefacto anterior sirve
+        para el bundle de compatibilidad, pero solo el run actual puede crear
+        una nueva release `data-*`. El fallback nunca relaja el criterio:
+        exige `verification_profile == publication` con `require_live`.
         """
         content = (ROOT_DIR / ".github" / "workflows" / "pypi-release.yml").read_text(
             encoding="utf-8"
@@ -654,7 +653,7 @@ class AdoptionBadgeGuardrailTests(unittest.TestCase):
         self.assertIn('select(.event=="schedule" or .event=="workflow_dispatch")', content)
         self.assertIn('p.get("verification_profile") == "publication"', content)
         self.assertIn('p.get("require_live") is True', content)
-        # Degradacion segura: si no hay artefacto verificado, no se adjunta nada.
+        # Degradacion segura: sin artefacto actual no se publica un nuevo snapshot.
         self.assertIn('echo "ready=false" >> "$GITHUB_OUTPUT"', content)
 
     def test_release_push_is_atomic(self):
@@ -730,8 +729,8 @@ class AdoptionBadgeGuardrailTests(unittest.TestCase):
         de que el override se registrara (sin allow_stale_backfills), y la
         re-verificacion rechazo ipc stale — el case abortaba el release
         COMPLETO con exit 1. El diseno correcto (y el del propio workflow en
-        ready=false) es degradar: el paquete PyPI se publica igual, solo no se
-        adjuntan datos.
+        ready=false) es degradar: el paquete PyPI se publica igual y su GitHub
+        Release reutiliza el último bundle verificado.
         """
         content = (ROOT_DIR / ".github" / "workflows" / "pypi-release.yml").read_text(
             encoding="utf-8"
@@ -739,7 +738,7 @@ class AdoptionBadgeGuardrailTests(unittest.TestCase):
         # El fallo se captura con un `if` (no con recheck_status=$?, que bajo
         # set -e moriria antes de asignar — P1 de la review del PR #57).
         self.assertIn("if python scripts/verify_pipeline.py --profile release", content)
-        self.assertIn("se publica sin adjuntar datos", content)
+        self.assertIn("se conservara el bundle verificado anterior", content)
         # La degradacion ocurre DENTRO del case 0 (tras la re-verificacion),
         # no en el branch de error (*) que aborta.
         self.assertIn('echo "ready=false" >> "$GITHUB_OUTPUT"', content)
@@ -1985,20 +1984,68 @@ class ReleaseArtifactLayoutGuardrailTests(unittest.TestCase):
         content = PYPI_RELEASE_WORKFLOW.read_text(encoding="utf-8")
         self.assertIn('cp -a "$staging/data/normalized/." data/normalized/', content)
 
-    def test_release_is_created_only_when_verified_data_assets_are_ready(self):
+    def test_each_software_release_keeps_a_verified_compatibility_bundle(self):
+        """Los releases de software deben existir y servir bundle aunque no
+        haya datos nuevos; el marcador Latest queda reservado al SemVer.
+
+        Incidente: PyPI publicaba SemVer sin crear el GitHub Release cuando no
+        había artifact publication-grade (run #712, 2026-12-01), así que
+        PyPI mostraba 1.57.6 mientras GitHub Releases seguía en v1.57.0.
+        """
         content = PYPI_RELEASE_WORKFLOW.read_text(encoding="utf-8")
-        semantic_release = content.split("id: semantic-release", 1)[1].split(
-            "- name: Build and check released package", 1
+        prepare_bundle = content.split(
+            "- name: Prepare compatible data bundle for software release", 1
+        )[1].split("- name: Create software GitHub Release", 1)[0]
+        software_release = content.split("- name: Create software GitHub Release", 1)[1].split(
+            "\n  hf-publish:", 1
         )[0]
-        self.assertIn(
-            'if [[ "${{ steps.pipeline-assets.outputs.ready }}" == "true" ]]; then\n'
-            '                if gh release view "$tag" >/dev/null 2>&1; then',
-            semantic_release,
+
+        self.assertIn("gh release download", prepare_bundle)
+        self.assertIn('sort_by(.published_at // "")', prepare_bundle)
+        self.assertIn('sha256sum "$assets_dir/chile-hub-publishable-bundle.zip"', prepare_bundle)
+        self.assertIn('"$actual_sha256" == "$expected_sha256"', prepare_bundle)
+        self.assertIn(".prerelease == false", prepare_bundle)
+        self.assertLess(
+            content.index("- name: Prepare compatible data bundle for software release"),
+            content.index("- name: Publish package to PyPI"),
         )
+        self.assertIn("if: steps.semantic-release.outputs.released == 'true'", software_release)
         self.assertIn(
-            "leaving the GitHub Release uncreated so latest keeps serving the last verified data bundle",
-            semantic_release,
+            'gh release create "$tag" --notes "Release $tag" --verify-tag --latest',
+            software_release,
         )
+        self.assertIn('gh release upload "$tag" "${release_assets[@]}" --clobber', software_release)
+        self.assertNotIn("ready == 'true'", software_release)
+
+    def test_data_snapshot_release_requires_a_fresh_publication_grade_run(self):
+        """Solo un artefacto vivo del run actual puede avanzar el canal data-*.
+
+        El fallback a un run publication-grade anterior sigue sirviendo para
+        compatibilidad del bundle, pero no puede duplicar ni adelantar latest.
+        """
+        content = PYPI_RELEASE_WORKFLOW.read_text(encoding="utf-8")
+        snapshot_step = content.split("- name: Publish immutable data snapshot release", 1)[
+            1
+        ].split("- name: Python semantic release", 1)[0]
+
+        self.assertIn("steps.pipeline-assets.outputs.ready == 'true'", snapshot_step)
+        self.assertIn("steps.pipeline-assets.outputs.assets_run_id == ''", snapshot_step)
+        self.assertIn("github.event.workflow_run.event == 'schedule'", snapshot_step)
+        self.assertIn("github.event.workflow_run.event == 'workflow_dispatch'", snapshot_step)
+        self.assertIn("prepare_data_snapshot.py", snapshot_step)
+        self.assertIn('-f "make_latest=false"', snapshot_step)
+        self.assertIn('gh release upload "$snapshot_tag"', snapshot_step)
+
+    def test_installation_docs_keep_software_and_data_pins_independent(self):
+        """La guía no debe derivar el tag de datos del SemVer de PyPI."""
+        installation = (ROOT_DIR / "docs" / "installation.md").read_text(encoding="utf-8")
+        sync_source = (ROOT_DIR / "src" / "builders" / "doc_sync.py").read_text(encoding="utf-8")
+
+        self.assertIn("pip install chile-hub==", installation)
+        self.assertIn("chile-hub cache update --data-version latest", installation)
+        self.assertIn("tag `data-*` exacto", installation)
+        self.assertIn('"chile-hub cache update --data-version latest\\n"', sync_source)
+        self.assertNotIn('f"chile-hub cache update --data-version v{version}', sync_source)
 
     def test_publish_restamps_adopted_artifact_version(self):
         """Race release↔publish (2026-09-25): el artifact puede ser anterior al
