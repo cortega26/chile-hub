@@ -193,6 +193,64 @@ class SubdereExtractorTests(unittest.TestCase):
             self.assertGreaterEqual(supplemental, 1)
             self.assertEqual(len(list(Path(tmpdir).glob("bcn_comunas_*.json"))), 1)
 
+    def test_fetch_bcn_comunas_skips_null_codes_deduplicates_and_supplements(self):
+        payload = {
+            "features": [
+                {
+                    "attributes": {
+                        "nom_reg": "Tarapacá",
+                        "nom_prov": "Iquique",
+                        "nom_com": "Iquique",
+                        "cod_comuna": 1101,
+                        "codregion": 1,
+                    }
+                },
+                {
+                    "attributes": {
+                        "nom_reg": "Tarapacá",
+                        "nom_prov": "Iquique",
+                        "nom_com": "Iquique duplicada",
+                        "cod_comuna": 1101,
+                        "codregion": 1,
+                    }
+                },
+                {
+                    "attributes": {
+                        "nom_reg": "Tarapacá",
+                        "nom_prov": "Iquique",
+                        "nom_com": "Sin CUT comunal",
+                        "cod_comuna": None,
+                        "codregion": 1,
+                    }
+                },
+                {
+                    "attributes": {
+                        "nom_reg": "Tarapacá",
+                        "nom_prov": "Iquique",
+                        "nom_com": "Sin CUT regional",
+                        "cod_comuna": 1107,
+                        "codregion": None,
+                    }
+                },
+            ]
+        }
+        with (
+            tempfile.TemporaryDirectory() as tmpdir,
+            patch.object(subdere_extractor, "RAW_DIR", tmpdir),
+            patch.object(subdere_extractor, "_stealth_get", return_value=mock_response(payload)),
+        ):
+            df, skipped, deduped, supplemental = subdere_extractor.fetch_bcn_comunas()
+
+        iquique = df.filter(df["codigo_comuna"] == "01101")
+        antartica = df.filter(df["codigo_comuna"] == "12202")
+        self.assertEqual(skipped, 2)
+        self.assertEqual(deduped, 1)
+        self.assertEqual(supplemental, 1)
+        self.assertEqual(iquique.height, 1)
+        self.assertEqual(iquique["nombre_comuna"].item(), "Iquique")
+        self.assertEqual(iquique["codigo_provincia"].item(), "011")
+        self.assertEqual(antartica.height, 1)
+
     def test_fetch_bcn_comunas_raises_on_http_error(self):
         with (
             patch.object(subdere_extractor, "_stealth_get", return_value=mock_response({}, 503)),
@@ -1195,6 +1253,20 @@ class BaseExtractorContractTests(unittest.TestCase):
 
         self.assertEqual(df.height, 1)
         self.assertEqual(df["codigo_comuna"].item(), "01101")
+
+    def test_censo_hogares_viviendas_parser_maps_dash_average_to_null(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            workbook_path = Path(tmpdir) / "censo_hogares_viviendas.xlsx"
+            _write_censo_hogares_viviendas_workbook(workbook_path)
+            workbook = openpyxl.load_workbook(workbook_path)
+            workbook["6"].cell(row=5, column=8, value="-")
+            workbook.save(workbook_path)
+            workbook.close()
+
+            df = censo_hogares_viviendas_extractor.parse_workbook(workbook_path)
+
+        self.assertEqual(df["codigo_comuna"].item(), "01101")
+        self.assertIsNone(df["promedio_personas_hogar"].item())
 
     def test_censo_hogares_viviendas_write_staging_persists_csv_and_metadata(self):
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -3332,6 +3404,52 @@ class CensoExtractorExtendedTests(unittest.TestCase):
 
 class CensoHogaresViviendasExtractorExtendedTests(unittest.TestCase):
     """Tests extendidos para censo_hogares_viviendas (60% → +cobertura)."""
+
+    def test_fetch_workbook_rejects_truncated_household_sheet_and_recovers_snapshot(self):
+        """Una hoja de hogares truncada no debe aceptarse como workbook utilizable."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            raw = Path(tmpdir)
+            backup = raw / "ine_censo2024_hogares_viviendas_20260901T010101Z.xlsx"
+            _write_censo_hogares_viviendas_workbook(backup)
+
+            invalid_live = raw / "truncated.xlsx"
+            workbook = openpyxl.Workbook()
+            viviendas = workbook.active
+            viviendas.title = "2"
+            viviendas.cell(row=5, column=1, value=1)
+            viviendas.cell(row=5, column=2, value="Tarapacá")
+            viviendas.cell(row=5, column=3, value=11)
+            viviendas.cell(row=5, column=4, value="Iquique")
+            viviendas.cell(row=5, column=5, value=1101)
+            viviendas.cell(row=5, column=6, value="Iquique")
+            viviendas.cell(row=5, column=7, value=120)
+            viviendas.cell(row=5, column=8, value=100)
+            viviendas.cell(row=5, column=9, value=18)
+            viviendas.cell(row=5, column=10, value=2)
+            hogares = workbook.create_sheet("6")
+            hogares.cell(row=5, column=5, value=1101)
+            hogares.cell(row=5, column=7, value=90)
+            workbook.save(invalid_live)
+            workbook.close()
+
+            response = MagicMock()
+            response.content = invalid_live.read_bytes()
+            response.__enter__.return_value = response
+            with (
+                patch.object(censo_hogares_viviendas_extractor, "RAW_DIR", raw),
+                patch.object(censo_hogares_viviendas_extractor, "ensure_staging_directories"),
+                patch.object(
+                    censo_hogares_viviendas_extractor,
+                    "fetch_with_retry",
+                    return_value=response,
+                ),
+            ):
+                path, mode = censo_hogares_viviendas_extractor.fetch_workbook()
+
+            self.assertEqual((path, mode), (backup, "fallback"))
+            df = censo_hogares_viviendas_extractor.parse_workbook(path)
+            self.assertIn("hogares_censados", df.columns)
+            self.assertEqual(df["hogares_censados"].item(), 90)
 
     def test_fetch_workbook_invalid_live_xlsx_uses_previous_valid_snapshot(self):
         """Un HTTP 200 con contenido inválido no se declara como datos live."""
@@ -6703,6 +6821,69 @@ class PermisosEdificacionExtractorTests(unittest.TestCase):
         self.assertEqual(mode, "fallback")
         self.assertIsNone(refreshed_at)
 
+    def test_fetch_data_unparseable_snapshot_timestamp_is_fallback(self):
+        """Un snapshot sin fecha confiable no debe aparentar frescura mensual."""
+        from src.extractors import permisos_edificacion_extractor as pe
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            snapshot = Path(tmpdir) / "minvu_permisos_edificacion_anual_20261301T250000Z.xlsx"
+            snapshot.write_bytes(b"snapshot sin fecha valida")
+            with (
+                patch.object(pe, "RAW_DIR", tmpdir),
+                patch.object(pe, "ensure_staging_directories"),
+                patch.object(pe, "_load_comunas_lookup", return_value=self.FAKE_LOOKUP),
+                patch.object(
+                    pe, "_discover_xlsx_url", return_value=(pe.HARDCODED_XLSX_URL, "test")
+                ),
+                patch.object(pe, "_download_xlsx", side_effect=OSError("descarga bloqueada")),
+                patch.object(pe.openpyxl, "load_workbook") as load_workbook,
+            ):
+                rows, mode, _url, notes, refreshed_at = pe.fetch_data()
+
+        self.assertEqual(rows, pe.FALLBACK_ROWS)
+        self.assertEqual(mode, "fallback")
+        self.assertIsNone(refreshed_at)
+        self.assertTrue(any("no se puede fechar" in note for note in notes))
+        load_workbook.assert_not_called()
+
+    def test_process_preserves_monthly_snapshot_timestamp_in_staging_metadata(self):
+        """La fecha real del snapshot debe sobrevivir hasta el metadata escrito."""
+        from src.extractors import permisos_edificacion_extractor as pe
+
+        refreshed_at = "2026-09-25T19:08:42+00:00"
+        notes = ["snapshot versionado reutilizado"]
+        with tempfile.TemporaryDirectory() as tmpdir:
+            staging_csv = Path(tmpdir) / "permisos_edificacion.csv"
+            metadata_path = Path(tmpdir) / "permisos_edificacion.metadata.json"
+            with (
+                patch.object(pe, "STAGING_CSV_PATH", str(staging_csv)),
+                patch.object(pe, "METADATA_PATH", str(metadata_path)),
+                patch.object(pe, "ensure_staging_directories"),
+                patch.object(
+                    pe,
+                    "fetch_data",
+                    return_value=(
+                        pe.FALLBACK_ROWS,
+                        "monthly",
+                        pe.REPOSITORIO_URL,
+                        notes,
+                        refreshed_at,
+                    ),
+                ),
+            ):
+                metadata = pe.process_permisos_edificacion()
+
+            written_metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+            staged = pl.read_csv(staging_csv, schema_overrides={"codigo_comuna": pl.String})
+
+        self.assertEqual(metadata["source_mode"], "monthly")
+        self.assertEqual(metadata["refreshed_at_utc"], refreshed_at)
+        self.assertEqual(written_metadata["refreshed_at_utc"], refreshed_at)
+        self.assertEqual(written_metadata["source_mode"], "monthly")
+        self.assertEqual(written_metadata["notes"], notes)
+        self.assertEqual(written_metadata["record_count"], staged.height)
+        self.assertEqual(staged.height, len(pe.FALLBACK_ROWS))
+
     def test_run_dry_run_returns_validation_without_writing(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             staging_csv = Path(tmpdir) / "permisos_edificacion.csv"
@@ -7933,6 +8114,46 @@ class SubdereFallbackCoverageTests(unittest.TestCase):
         self.assertEqual(metadata["source_detail"], "embedded_sample")
         self.assertIn("fallback_due_to_missing_remote_file", metadata["notes"])
         self.assertIn("nunoa", frame["nombre_comuna_clean"].to_list())
+
+    def test_empty_successful_bcn_response_is_not_marked_live(self):
+        sample = subdere_extractor.DPA_FALLBACK_DATA[:1]
+        with tempfile.TemporaryDirectory() as tmpdir:
+            raw_dir = Path(tmpdir) / "raw"
+            raw_dir.mkdir()
+            with (
+                self._temporary_outputs(tmpdir),
+                patch.object(subdere_extractor, "RAW_DIR", str(raw_dir)),
+                patch.object(subdere_extractor, "DPA_FALLBACK_DATA", sample),
+                patch.object(
+                    subdere_extractor,
+                    "_stealth_get",
+                    return_value=mock_response({"features": []}),
+                ),
+                patch.object(subdere_extractor, "download_subdere_file", return_value=None),
+            ):
+                output_path = subdere_extractor.normalize_dpa()
+
+            metadata = json.loads((Path(tmpdir) / "staging/comunas.metadata.json").read_text())
+            raw_snapshots = list(raw_dir.glob("bcn_comunas_*.json"))
+            frame = pl.read_csv(
+                output_path,
+                schema_overrides={
+                    "codigo_region": pl.String,
+                    "codigo_provincia": pl.String,
+                    "codigo_comuna": pl.String,
+                },
+            )
+
+        self.assertEqual(metadata["source_mode"], "fallback")
+        self.assertEqual(metadata["source_detail"], "embedded_sample")
+        self.assertTrue(
+            any(
+                note == "bcn_fetch_error: BCN ArcGIS did not return features"
+                for note in metadata["notes"]
+            )
+        )
+        self.assertEqual(frame.height, 1)
+        self.assertEqual(len(raw_snapshots), 1)
 
     def test_normalize_dpa_records_live_cleanup_counts(self):
         with tempfile.TemporaryDirectory() as tmpdir:
