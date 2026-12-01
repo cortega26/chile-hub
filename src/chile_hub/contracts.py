@@ -97,6 +97,32 @@ def verify_dataset_contract(
     if missing_columns:
         errors.append(f"Faltan columnas requeridas: {', '.join(missing_columns)}")
 
+    # Los contratos describen tanto columnas obligatorias como columnas
+    # tipadas/documentadas. `nullable_columns` es la allowlist explícita de
+    # columnas cuyo valor puede ser null; no confundir presencia requerida con
+    # valor no anulable.
+    declared_columns = set(required_columns)
+    declared_columns.update(contract.get("column_types", {}))
+    declared_columns.update(contract.get("primary_key", []))
+    declared_columns.update(contract.get("fixed_width_columns", {}))
+    for column_spec in contract.get("columns", []):
+        if isinstance(column_spec, dict) and isinstance(column_spec.get("name"), str):
+            declared_columns.add(column_spec["name"])
+
+    nullable_columns = set(contract.get("nullable_columns", []))
+    already_checked_nulls = set(contract.get("primary_key", [])) | set(
+        contract.get("fixed_width_columns", {})
+    )
+    for column in sorted(declared_columns - nullable_columns - already_checked_nulls):
+        if column not in df.columns:
+            continue
+        null_count = df[column].null_count()
+        if null_count:
+            errors.append(
+                f"Columna '{column}' contiene {null_count} valores nulos, "
+                "pero no está declarada en nullable_columns"
+            )
+
     # 3. Tipos de columna
     for column, expected_type in contract.get("column_types", {}).items():
         if column not in df.schema:

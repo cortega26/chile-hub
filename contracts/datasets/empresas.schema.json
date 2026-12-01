@@ -17,7 +17,10 @@
     "capital": "integer",
     "anio": "integer"
   },
-  "nullable_columns": [],
+  "nullable_columns": [
+    "codigo_sociedad",
+    "razon_social"
+  ],
   "fixed_width_columns": {},
   "expected_record_count": null,
   "coverage_policy": "not_applicable",

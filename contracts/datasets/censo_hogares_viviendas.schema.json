@@ -15,9 +15,12 @@
     "codigo_region": "string",
     "codigo_provincia": "string",
     "codigo_comuna": "string",
-    "viviendas_censadas": "integer"
+    "viviendas_censadas": "integer",
+    "promedio_personas_hogar": "float"
   },
-  "nullable_columns": [],
+  "nullable_columns": [
+    "promedio_personas_hogar"
+  ],
   "fixed_width_columns": {
     "codigo_region": 2,
     "codigo_provincia": 3,

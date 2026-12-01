@@ -15,7 +15,10 @@
     "codigo_region": "string",
     "codigo_comuna": "string"
   },
-  "nullable_columns": [],
+  "nullable_columns": [
+    "nivel_atencion",
+    "tiene_servicio_urgencia"
+  ],
   "fixed_width_columns": {
     "codigo_region": 2,
     "codigo_comuna": 5
