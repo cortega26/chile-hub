@@ -54,13 +54,13 @@ hub = ChileHub(data_dir="data/normalized")
 Fija la versión del paquete con pip:
 
 ```bash
-pip install chile-hub==1.57.3
+pip install chile-hub==1.57.4
 ```
 
 Fija los datos seleccionando el tag de release correspondiente al actualizar la caché:
 
 ```bash
-chile-hub cache update --data-version v1.57.3
+chile-hub cache update --data-version v1.57.4
 ```
 
 <!-- END_INSTALLATION_PIN -->

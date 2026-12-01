@@ -12,6 +12,20 @@ son la bitácora automática generada desde los Conventional Commits.
 
 <!-- version list -->
 
+## 1.57.4 - 2026-12-01
+
+### Corregido
+
+- Retain published parties snapshot on source outage
+  ([#267](https://github.com/cortega26/chile-hub/pull/267),
+  [`c985575`](https://github.com/cortega26/chile-hub/commit/c98557566dcf2af83dee9e1bfee0d8ec4ec44b73))
+
+### Mantenimiento
+
+- **ci**: Sync coverage badge from verified tests [skip ci]
+  ([`ef8c697`](https://github.com/cortega26/chile-hub/commit/ef8c697773f3bbf2f5fe9f485f94e706d9a092ea))
+
+
 ## 1.57.3 - 2026-11-30
 
 ### Corregido
