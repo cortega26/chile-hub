@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import Any
 
 import polars as pl
+import requests
 from defusedxml.ElementTree import fromstring as _defused_fromstring
 
 UTC = datetime.UTC
@@ -57,6 +58,7 @@ try:
     )
     from src.extractors.http_utils import fetch_with_retry
     from src.extractors.region_utils import region_nombre_a_codigo
+    from src.extractors.source_adapter import load_published_snapshot
 except ModuleNotFoundError:
     from base import (
         BaseExtractor,
@@ -66,6 +68,7 @@ except ModuleNotFoundError:
     )
     from http_utils import fetch_with_retry
     from region_utils import region_nombre_a_codigo
+    from source_adapter import load_published_snapshot
 
 DATA_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "../../data"))
 RAW_DIR = os.path.join(DATA_DIR, "raw")
@@ -393,13 +396,30 @@ def process_autoridades_electas() -> str:
     raw_path = Path(RAW_DIR) / f"camara_diputados_{stamp}.xml"
 
     extractor = AutoridadesElectasExtractor()
-    raw = extractor.fetch()
-    if not isinstance(raw["diputados_xml"], bytes):
-        raise TypeError("diputados_xml debe ser bytes")
-    write_raw_snapshot_atomic(raw_path, raw["diputados_xml"])
+    source_mode = "live"
+    source_detail = (
+        "WSDiputado.asmx/retornarDiputadosPeriodoActual + camara.cl + senado.cl (Scrapling)"
+    )
+    fallback_notes = []
+    try:
+        raw = extractor.fetch()
+    except (OSError, requests.RequestException) as exc:
+        df = load_published_snapshot("autoridades_electas", DATA_DIR)
+        if df is None:
+            raise
+        source_mode = "fallback"
+        source_detail = "published_snapshot_recovery"
+        fallback_notes.append(
+            f"Fuente Cámara no disponible ({type(exc).__name__}); se conserva el último snapshot publicado."
+        )
+        print("Fuente Cámara no disponible; se conserva el último snapshot publicado.")
+    else:
+        if not isinstance(raw["diputados_xml"], bytes):
+            raise TypeError("diputados_xml debe ser bytes")
+        write_raw_snapshot_atomic(raw_path, raw["diputados_xml"])
+        df = extractor.normalize(raw)
 
-    df = extractor.normalize(raw)
-    validation = extractor.validate(df, {"source_mode": "live"})
+    validation = extractor.validate(df, {"source_mode": source_mode})
     if validation["status"] == "error":
         raise SystemExit(f"Validación fallida: {validation['errors']}")
 
@@ -413,10 +433,8 @@ def process_autoridades_electas() -> str:
         "dataset": "autoridades_electas",
         "source_name": "Cámara de Diputadas y Diputados + Senado de Chile",
         "source_url": DIPUTADOS_URL,
-        "source_mode": "live",
-        "source_detail": (
-            "WSDiputado.asmx/retornarDiputadosPeriodoActual + camara.cl + senado.cl (Scrapling)"
-        ),
+        "source_mode": source_mode,
+        "source_detail": source_detail,
         "refreshed_at_utc": datetime.datetime.now(UTC).isoformat(),
         "record_count": df.height,
         "fields": df.columns,
@@ -431,6 +449,7 @@ def process_autoridades_electas() -> str:
                 "senado.cl (REGION/PERIODOS)."
             ),
             "RUT (Cámara) y email/teléfono (Senado) descartados (línea roja de datos personales).",
+            *fallback_notes,
         ],
         "reuse_policy": REUSE_POLICY,
     }

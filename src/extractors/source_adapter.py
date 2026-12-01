@@ -9,8 +9,11 @@ Los extractores legacy se migrarán progresivamente a este módulo.
 """
 
 import datetime
+import json
 from pathlib import Path
 from typing import Any
+
+import polars as pl
 
 try:
     from src.extractors.http_utils import fetch_with_retry
@@ -18,6 +21,52 @@ except ModuleNotFoundError:
     from http_utils import fetch_with_retry
 
 UTC = datetime.UTC
+
+
+def load_published_snapshot(dataset: str, data_dir: str | Path) -> pl.DataFrame | None:
+    """Load a previous public artifact only when the registry explicitly allows it."""
+    data_path = Path(data_dir)
+    normalized_dir = data_path / "normalized"
+    registry_path = data_path / "source_registry.json"
+    catalog_path = normalized_dir / "dataset_catalog.json"
+    parquet_path = normalized_dir / f"{dataset}.parquet"
+    if not all(path.is_file() for path in (registry_path, catalog_path, parquet_path)):
+        return None
+
+    try:
+        registry = json.loads(registry_path.read_text(encoding="utf-8"))
+        catalog = json.loads(catalog_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+
+    policy_allows_fallback = isinstance(registry, list) and any(
+        isinstance(entry, dict)
+        and entry.get("dataset") == dataset
+        and entry.get("fallback_policy") == "fallback_to_last_snapshot"
+        and entry.get("fallback_allowed") is True
+        for entry in registry
+    )
+    datasets = catalog.get("datasets", []) if isinstance(catalog, dict) else []
+    previous = next(
+        (
+            entry
+            for entry in datasets
+            if isinstance(entry, dict) and entry.get("dataset") == dataset
+        ),
+        None,
+    )
+    if (
+        not policy_allows_fallback
+        or not previous
+        or not previous.get("refreshed_at_utc")
+        or type(previous.get("record_count")) is not int
+    ):
+        return None
+
+    frame = pl.read_parquet(parquet_path)
+    if frame.height != previous["record_count"]:
+        raise ValueError(f"El Parquet publicado de {dataset} no coincide con el catálogo previo")
+    return frame
 
 
 def fetch_url_snapshot(
