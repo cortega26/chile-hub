@@ -338,6 +338,146 @@ class DgacResearchTests(unittest.TestCase):
                 verify_and_write(csv_path, meta_path, root / "out")
             self.assertFalse((root / "out").exists())
 
+    def _publication_inputs(self, root):
+        csv_path = root / "dgac.csv"
+        metadata_path = root / "dgac.metadata.json"
+        csv_path.write_text(
+            "fecha,id_estacion\n2025-01-01,180005\n2025-01-02,180005\n",
+            encoding="utf-8",
+        )
+        metadata = {
+            "sha256": hashlib.sha256(csv_path.read_bytes()).hexdigest(),
+            "months": 143,
+        }
+        metadata_path.write_text(json.dumps(metadata), encoding="utf-8")
+        return csv_path, metadata_path, metadata
+
+    def test_publish_verifier_stops_when_semantic_validation_fails(self):
+        from scripts import verify_dgac_publication as publication
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            csv_path, metadata_path, _metadata = self._publication_inputs(root)
+            with (
+                patch.object(
+                    publication,
+                    "validate_precipitaciones_dgac",
+                    return_value={"status": "error", "errors": ["invalid source"]},
+                ) as validate,
+                patch.object(publication, "verify_dataset_contract") as verify_contract,
+            ):
+                with self.assertRaisesRegex(ValueError, "Validador DGAC: "):
+                    publication.verify_and_write(csv_path, metadata_path, root / "out")
+            validate.assert_called_once()
+            verify_contract.assert_not_called()
+            self.assertFalse((root / "out").exists())
+
+    def test_publish_verifier_stops_when_schema_contract_fails(self):
+        from scripts import verify_dgac_publication as publication
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            csv_path, metadata_path, _metadata = self._publication_inputs(root)
+            with (
+                patch.object(
+                    publication,
+                    "validate_precipitaciones_dgac",
+                    return_value={"status": "ok", "errors": []},
+                ),
+                patch.object(
+                    publication,
+                    "verify_dataset_contract",
+                    return_value={"status": "error", "errors": ["missing column"]},
+                ) as verify_contract,
+            ):
+                with self.assertRaisesRegex(ValueError, "Contrato DGAC: "):
+                    publication.verify_and_write(csv_path, metadata_path, root / "out")
+            verify_contract.assert_called_once()
+            self.assertFalse((root / "out").exists())
+
+    def test_publish_verifier_writes_atomic_parquet_and_source_copies(self):
+        import polars as pl
+
+        from scripts import verify_dgac_publication as publication
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            csv_path, metadata_path, metadata = self._publication_inputs(root)
+            out_dir = root / "out"
+            with (
+                patch.object(
+                    publication,
+                    "validate_precipitaciones_dgac",
+                    return_value={"status": "ok", "errors": []},
+                ),
+                patch.object(
+                    publication,
+                    "verify_dataset_contract",
+                    return_value={"status": "ok", "errors": []},
+                ),
+            ):
+                result = publication.verify_and_write(csv_path, metadata_path, out_dir)
+
+            self.assertEqual(result["dataset"], "precipitaciones_dgac")
+            self.assertEqual(result["rows"], 2)
+            self.assertEqual(result["stations"], 1)
+            self.assertEqual(result["months"], 143)
+            self.assertEqual(result["csv_sha256"], metadata["sha256"])
+            parquet_path = out_dir / "precipitaciones_dgac.parquet"
+            self.assertTrue(parquet_path.is_file())
+            self.assertEqual(pl.read_parquet(parquet_path).height, 2)
+            self.assertFalse((out_dir / "precipitaciones_dgac.parquet.tmp").exists())
+            self.assertEqual(
+                (out_dir / "precipitaciones_dgac.csv").read_bytes(), csv_path.read_bytes()
+            )
+            self.assertEqual(
+                (out_dir / "precipitaciones_dgac.metadata.json").read_bytes(),
+                metadata_path.read_bytes(),
+            )
+            self.assertEqual(
+                result["parquet_sha256"], hashlib.sha256(parquet_path.read_bytes()).hexdigest()
+            )
+
+    def test_publish_verifier_cli_prints_the_publication_receipt(self):
+        from scripts import verify_dgac_publication as publication
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            csv_path, metadata_path, _metadata = self._publication_inputs(root)
+            out_dir = root / "out"
+            stdout = io.StringIO()
+            with (
+                patch(
+                    "sys.argv",
+                    [
+                        "verify_dgac_publication.py",
+                        "--csv",
+                        str(csv_path),
+                        "--metadata",
+                        str(metadata_path),
+                        "--out-dir",
+                        str(out_dir),
+                    ],
+                ),
+                patch.object(
+                    publication,
+                    "validate_precipitaciones_dgac",
+                    return_value={"status": "ok", "errors": []},
+                ),
+                patch.object(
+                    publication,
+                    "verify_dataset_contract",
+                    return_value={"status": "ok", "errors": []},
+                ),
+                patch("sys.stdout", new=stdout),
+            ):
+                publication.main()
+
+            receipt = json.loads(stdout.getvalue())
+            self.assertEqual(receipt["rows"], 2)
+            self.assertEqual(receipt["stations"], 1)
+            self.assertTrue((out_dir / "precipitaciones_dgac.parquet").is_file())
+
 
 if __name__ == "__main__":
     unittest.main()

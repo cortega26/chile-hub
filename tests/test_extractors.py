@@ -1,5 +1,7 @@
 import ast
+import contextlib
 import datetime
+import io
 import json
 import sys
 import tempfile
@@ -5275,6 +5277,86 @@ class GeometriaComunalExtractorTests(unittest.TestCase):
             },
         }
 
+    def test_arcgis_query_helpers_keep_region_filters_and_skip_placeholder_codes(self):
+        feature = self._feature(1101, "Iquique", 1, "Tarapacá")
+        responses = [MagicMock() for _ in range(4)]
+        responses[0].json.return_value = {"features": [feature]}
+        responses[1].json.return_value = {
+            "features": [
+                {"attributes": {"cod_comuna": "1101"}},
+                {"attributes": {"cod_comuna": 0}},
+                {"attributes": {}},
+            ]
+        }
+        responses[2].json.return_value = {"features": [feature]}
+        responses[3].json.return_value = {"features": []}
+
+        with patch.object(
+            geometria_comunal_extractor,
+            "fetch_with_retry",
+            side_effect=responses,
+        ) as fetch:
+            self.assertEqual(geometria_comunal_extractor._fetch_region(1), [feature])
+            self.assertEqual(geometria_comunal_extractor._fetch_region_comuna_codes(1), [1101])
+            self.assertEqual(geometria_comunal_extractor._fetch_comuna(1101), feature)
+            self.assertIsNone(geometria_comunal_extractor._fetch_comuna(1102))
+
+        region_params = fetch.call_args_list[0].kwargs["params"]
+        self.assertEqual(region_params["where"], "codregion=1")
+        self.assertEqual(region_params["returnGeometry"], "true")
+        self.assertEqual(region_params["f"], "geojson")
+        codes_params = fetch.call_args_list[1].kwargs["params"]
+        self.assertEqual(codes_params["outFields"], "cod_comuna")
+        self.assertEqual(codes_params["returnGeometry"], "false")
+        comuna_params = fetch.call_args_list[2].kwargs["params"]
+        self.assertEqual(comuna_params["where"], "cod_comuna=1101")
+        self.assertEqual(comuna_params["returnGeometry"], "true")
+        for response in responses:
+            response.raise_for_status.assert_called_once_with()
+
+    def test_fetch_geometria_comunal_falls_back_per_comuna_and_keeps_failure_notes(self):
+        direct_feature = self._feature(101, "Comuna directa", 1, "Región 1")
+        recovered_feature = self._feature(201, "Comuna recuperada", 2, "Región 2")
+        with tempfile.TemporaryDirectory() as tmpdir:
+            raw_dir = Path(tmpdir) / "raw"
+            with (
+                patch.object(geometria_comunal_extractor, "REGION_CODES", [1, 2, 3]),
+                patch.object(geometria_comunal_extractor, "RAW_DIR", raw_dir),
+                patch.object(geometria_comunal_extractor, "ensure_staging_directories"),
+                patch.object(
+                    geometria_comunal_extractor,
+                    "_fetch_region",
+                    side_effect=[
+                        [direct_feature],
+                        OSError("payload too large"),
+                        OSError("offline"),
+                    ],
+                ),
+                patch.object(
+                    geometria_comunal_extractor,
+                    "_fetch_region_comuna_codes",
+                    side_effect=[[201, 202, 203], OSError("codes unavailable")],
+                ),
+                patch.object(
+                    geometria_comunal_extractor,
+                    "_fetch_comuna",
+                    side_effect=[recovered_feature, None, OSError("single feature unavailable")],
+                ),
+            ):
+                features, notes = geometria_comunal_extractor.fetch_geometria_comunal()
+
+            self.assertEqual(features, [direct_feature, recovered_feature])
+            self.assertTrue(any("región 1: 1 comunas" in note for note in notes))
+            self.assertTrue(any("1/3 comunas vía fallback" in note for note in notes))
+            self.assertTrue(any("comuna 203" in note for note in notes))
+            self.assertTrue(any("fallback por-comuna también falló" in note for note in notes))
+            snapshots = list(raw_dir.glob("bcn_geometria_comunal_*.json"))
+            self.assertEqual(len(snapshots), 1)
+            self.assertEqual(
+                json.loads(snapshots[0].read_text(encoding="utf-8")),
+                {"features": features},
+            )
+
     def test_normalize_features_zero_pads_codigo_comuna(self):
         """Invariante #1: cod_comuna=1101 (Tarapacá) no debe perder el cero inicial."""
         df = geometria_comunal_extractor.normalize_features(
@@ -7281,3 +7363,632 @@ if __name__ == "__main__":
             self.assertIn("historial: fusionado con staging existente", metadata["notes"])
             df = self._read_staging_csv(staging_csv)
             self.assertEqual(df["fecha"].to_list(), ["2026-09-12", "2026-09-13", "2026-09-14"])
+
+
+class SinimLiveFetchTests(unittest.TestCase):
+    """Cubre el scrape mensual sin abrir navegador ni contactar SINIM."""
+
+    @staticmethod
+    def _rows(count):
+        return [{"codigo_comuna": f"{index:05d}"} for index in range(count)]
+
+    def test_fetch_data_marks_complete_scrape_monthly(self):
+        from src.extractors import sinim_finanzas_live_extractor as sinim
+
+        with (
+            tempfile.TemporaryDirectory() as tmpdir,
+            patch.object(sinim, "RAW_DIR", Path(tmpdir)),
+            patch.object(sinim, "ensure_staging_directories"),
+            patch.object(sinim, "_setup_sinim_session", return_value=("session-id", "agent")),
+            patch.object(sinim, "_download_excel_xml", return_value="xml") as download,
+            patch.object(sinim, "_parse_xml_spreadsheet", return_value=self._rows(100)),
+        ):
+            rows, mode, source_url, notes = sinim.fetch_data()
+
+        self.assertEqual(len(rows), 100)
+        self.assertEqual(mode, "monthly")
+        self.assertEqual(source_url, sinim.SINIM_DATOS_MUNICIPALES_URL)
+        self.assertTrue(any("100 municipios extraídos" in note for note in notes))
+        self.assertEqual(download.call_args.args[:2], ("session-id", "agent"))
+        self.assertTrue(download.call_args.args[2].name.endswith(".xlsx"))
+
+    def test_fetch_data_falls_back_when_scrape_returns_too_few_municipalities(self):
+        from src.extractors import sinim_finanzas_live_extractor as sinim
+
+        fallback = [{"codigo_comuna": "01101"}]
+        with (
+            patch.object(sinim, "ensure_staging_directories"),
+            patch.object(sinim, "_setup_sinim_session", return_value=("session-id", "agent")),
+            patch.object(sinim, "_download_excel_xml", return_value="xml"),
+            patch.object(sinim, "_parse_xml_spreadsheet", return_value=self._rows(99)),
+            patch.object(sinim, "_get_fallback_rows", return_value=fallback),
+        ):
+            rows, mode, _source_url, notes = sinim.fetch_data()
+
+        self.assertEqual(rows, fallback)
+        self.assertEqual(mode, "fallback")
+        self.assertTrue(any("solo 99 municipios" in note for note in notes))
+
+    def test_download_excel_xml_writes_the_raw_response_and_decodes_latin1(self):
+        from src.extractors import sinim_finanzas_live_extractor as sinim
+
+        response = MagicMock()
+        response.status_code = 200
+        response.headers = {"content-type": "application/vnd.ms-excel"}
+        response.content = "Municipio: Ñuñoa".encode("latin-1")
+        with tempfile.TemporaryDirectory() as tmpdir:
+            raw_path = Path(tmpdir) / "snapshot.xls"
+            with patch("requests.get", return_value=response) as get:
+                xml = sinim._download_excel_xml("session-id", "agent", raw_path)
+
+            self.assertEqual(xml, "Municipio: Ñuñoa")
+            self.assertEqual(raw_path.read_bytes(), response.content)
+            self.assertEqual(get.call_args.kwargs["cookies"], {"PHPSESSID": "session-id"})
+
+    def test_download_excel_xml_rejects_http_errors_and_short_html(self):
+        from src.extractors import sinim_finanzas_live_extractor as sinim
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            raw_path = Path(tmpdir) / "snapshot.xls"
+            response = MagicMock(status_code=503, text="unavailable")
+            with patch("requests.get", return_value=response):
+                with self.assertRaisesRegex(RuntimeError, "HTTP 503"):
+                    sinim._download_excel_xml("session-id", "agent", raw_path)
+
+            response.status_code = 200
+            response.headers = {"content-type": "text/html"}
+            response.content = b"<html>login</html>"
+            with patch("requests.get", return_value=response):
+                with self.assertRaisesRegex(RuntimeError, "HTML en vez de Excel"):
+                    sinim._download_excel_xml("session-id", "agent", raw_path)
+
+            self.assertFalse(raw_path.exists())
+
+    def test_setup_session_configures_filters_and_closes_browser(self):
+        import types
+
+        from src.extractors import sinim_finanzas_live_extractor as sinim
+
+        class Locator:
+            first = None
+
+            def __init__(self):
+                self.clicked = False
+                self.first = self
+
+            def filter(self, **_kwargs):
+                return self
+
+            def count(self):
+                return 1
+
+            def click(self):
+                self.clicked = True
+
+        class Page:
+            def __init__(self):
+                self.selects = []
+                self.locator_result = Locator()
+                self.url = None
+
+            def goto(self, url, **_kwargs):
+                self.url = url
+
+            def wait_for_timeout(self, _milliseconds):
+                pass
+
+            def evaluate(self, script, argument=None):
+                if isinstance(argument, dict):
+                    self.selects.append(argument["id"])
+                    return None
+                if isinstance(argument, str):
+                    return 346
+                if "navigator.userAgent" in script:
+                    return "test-agent"
+                return None
+
+            def locator(self, _selector):
+                return self.locator_result
+
+        page = Page()
+        browser = types.SimpleNamespace(new_context=lambda: context, close=MagicMock())
+        context = types.SimpleNamespace(
+            new_page=lambda: page,
+            cookies=lambda: [{"name": "PHPSESSID", "value": "session-id"}],
+        )
+        playwright = types.SimpleNamespace(
+            chromium=types.SimpleNamespace(launch=lambda **_kwargs: browser)
+        )
+
+        class PlaywrightManager:
+            def __enter__(self):
+                return playwright
+
+            def __exit__(self, *_args):
+                return False
+
+        package = types.ModuleType("playwright")
+        package.__path__ = []
+        api = types.ModuleType("playwright.sync_api")
+        api.sync_playwright = PlaywrightManager
+        with patch.dict(sys.modules, {"playwright": package, "playwright.sync_api": api}):
+            session_id, user_agent = sinim._setup_sinim_session()
+
+        self.assertEqual((session_id, user_agent), ("session-id", "test-agent"))
+        self.assertEqual(page.url, sinim.SINIM_DATOS_MUNICIPALES_URL)
+        self.assertEqual(
+            page.selects,
+            ["dato_area", "dato_subarea", "variables", "periodos", "regiones", "municipios"],
+        )
+        self.assertTrue(page.locator_result.clicked)
+        browser.close.assert_called_once_with()
+
+    def test_setup_session_fails_closed_without_session_cookie(self):
+        import types
+
+        from src.extractors import sinim_finanzas_live_extractor as sinim
+
+        class Locator:
+            def __init__(self):
+                self.first = self
+
+            def filter(self, **_kwargs):
+                return self
+
+            def count(self):
+                return 0
+
+            def click(self):
+                raise AssertionError("unavailable link must not be clicked")
+
+        class Page:
+            def goto(self, *_args, **_kwargs):
+                pass
+
+            def wait_for_timeout(self, _milliseconds):
+                pass
+
+            def evaluate(self, _script, argument=None):
+                return 346 if isinstance(argument, str) else "agent"
+
+            def locator(self, _selector):
+                return types.SimpleNamespace(
+                    filter=lambda **_kwargs: self, first=self, count=lambda: 0
+                )
+
+        page = Page()
+        locator = Locator()
+        page.locator = lambda _selector: locator
+        browser = types.SimpleNamespace(new_context=lambda: context, close=lambda: None)
+        context = types.SimpleNamespace(new_page=lambda: page, cookies=lambda: [])
+        playwright = types.SimpleNamespace(
+            chromium=types.SimpleNamespace(launch=lambda **_kwargs: browser)
+        )
+
+        class PlaywrightManager:
+            def __enter__(self):
+                return playwright
+
+            def __exit__(self, *_args):
+                return False
+
+        package = types.ModuleType("playwright")
+        package.__path__ = []
+        api = types.ModuleType("playwright.sync_api")
+        api.sync_playwright = PlaywrightManager
+        with patch.dict(sys.modules, {"playwright": package, "playwright.sync_api": api}):
+            with self.assertRaisesRegex(RuntimeError, "PHPSESSID"):
+                sinim._setup_sinim_session()
+
+    def test_wait_for_options_returns_or_reports_timeout(self):
+        from src.extractors import sinim_finanzas_live_extractor as sinim
+
+        ready_page = MagicMock()
+        ready_page.evaluate.return_value = 2
+        sinim._wait_for_options(ready_page, "dato_subarea", min_options=2, timeout_ms=0)
+
+        empty_page = MagicMock()
+        empty_page.evaluate.return_value = 0
+        with self.assertRaisesRegex(RuntimeError, "#municipios: 0 opciones"):
+            sinim._wait_for_options(empty_page, "municipios", min_options=300, timeout_ms=0)
+
+
+class SubdereFallbackCoverageTests(unittest.TestCase):
+    """Cubre la selección live/ fallback y la escritura sin tocar staging real."""
+
+    def _temporary_outputs(self, tmpdir):
+        staging = Path(tmpdir) / "staging"
+        staging.mkdir()
+        return patch.multiple(
+            subdere_extractor,
+            STAGING_DIR=str(staging),
+            METADATA_PATH=str(staging / "comunas.metadata.json"),
+        )
+
+    def test_normalize_dpa_uses_embedded_rows_when_remote_sources_fail(self):
+        sample = {
+            **subdere_extractor.DPA_FALLBACK_DATA[0],
+            "codigo_region": "13",
+            "codigo_provincia": "131",
+            "codigo_comuna": "13120",
+            "nombre_comuna": "Ñuñoa",
+        }
+        with tempfile.TemporaryDirectory() as tmpdir:
+            with (
+                self._temporary_outputs(tmpdir),
+                patch.object(subdere_extractor, "DPA_FALLBACK_DATA", [sample]),
+                patch.object(
+                    subdere_extractor, "fetch_bcn_comunas", side_effect=OSError("offline")
+                ),
+                patch.object(subdere_extractor, "download_subdere_file", return_value=None),
+            ):
+                output_path = subdere_extractor.normalize_dpa()
+
+            frame = pl.read_csv(
+                output_path,
+                schema_overrides={
+                    "codigo_region": pl.String,
+                    "codigo_provincia": pl.String,
+                    "codigo_comuna": pl.String,
+                },
+            )
+            metadata = json.loads((Path(tmpdir) / "staging/comunas.metadata.json").read_text())
+
+        self.assertEqual(metadata["source_mode"], "fallback")
+        self.assertEqual(metadata["source_detail"], "embedded_sample")
+        self.assertIn("fallback_due_to_missing_remote_file", metadata["notes"])
+        self.assertIn("nunoa", frame["nombre_comuna_clean"].to_list())
+
+    def test_normalize_dpa_records_live_cleanup_counts(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            with (
+                self._temporary_outputs(tmpdir),
+                patch.object(
+                    subdere_extractor,
+                    "fetch_bcn_comunas",
+                    return_value=(pl.DataFrame(subdere_extractor.DPA_FALLBACK_DATA[:2]), 1, 2, 3),
+                ),
+            ):
+                output_path = subdere_extractor.normalize_dpa()
+                self.assertTrue(Path(output_path).is_file())
+            metadata = json.loads((Path(tmpdir) / "staging/comunas.metadata.json").read_text())
+
+        self.assertEqual(metadata["source_mode"], "live")
+        self.assertEqual(metadata["source_detail"], "bcn_arcgis")
+        self.assertEqual(
+            metadata["notes"],
+            [
+                "bcn_skipped_null_code_records: 1",
+                "bcn_deduped_codigo_comuna_records: 2",
+                "bcn_supplemented_missing_comunas: 3",
+            ],
+        )
+
+    def test_normalize_dpa_parses_downloaded_subdere_table_and_pads_codes(self):
+        import types
+
+        source = pl.DataFrame(
+            {
+                "Código Región": ["1"],
+                "Nombre Región": ["Tarapacá"],
+                "Código Provincia": ["11"],
+                "Nombre Provincia": ["Iquique"],
+                "Código Comuna": ["1101"],
+                "Nombre Comuna": ["Iquique"],
+            }
+        )
+        pandas = types.ModuleType("pandas")
+        pandas.read_excel = MagicMock(return_value=object())
+        with tempfile.TemporaryDirectory() as tmpdir:
+            downloaded = Path(tmpdir) / "cut_2018.xls"
+            downloaded.write_bytes(b"fixture")
+            with (
+                self._temporary_outputs(tmpdir),
+                patch.object(
+                    subdere_extractor, "fetch_bcn_comunas", side_effect=OSError("offline")
+                ),
+                patch.object(
+                    subdere_extractor, "download_subdere_file", return_value=str(downloaded)
+                ),
+                patch.object(subdere_extractor.pl, "from_pandas", return_value=source),
+                patch.dict(sys.modules, {"pandas": pandas}),
+            ):
+                output_path = subdere_extractor.normalize_dpa()
+            frame = pl.read_csv(
+                output_path,
+                schema_overrides={
+                    "codigo_region": pl.String,
+                    "codigo_provincia": pl.String,
+                    "codigo_comuna": pl.String,
+                },
+            )
+            metadata = json.loads((Path(tmpdir) / "staging/comunas.metadata.json").read_text())
+
+        self.assertEqual(frame["codigo_region"].to_list(), ["01"])
+        self.assertEqual(frame["codigo_provincia"].to_list(), ["011"])
+        self.assertEqual(frame["codigo_comuna"].to_list(), ["01101"])
+        self.assertEqual(metadata["source_mode"], "live")
+        self.assertEqual(metadata["source_detail"], "subdere_xls")
+        pandas.read_excel.assert_called_once_with(str(downloaded), dtype=str)
+
+    def test_download_subdere_file_writes_success_and_degrades_on_http_error(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            response = MagicMock(status_code=200, content=b"xls-fixture")
+            with (
+                patch.object(subdere_extractor, "RAW_DIR", tmpdir),
+                patch.object(subdere_extractor, "_stealth_get", return_value=response) as get,
+            ):
+                success_path = subdere_extractor.download_subdere_file()
+            self.assertEqual(Path(success_path).read_bytes(), b"xls-fixture")
+            get.assert_called_once_with(subdere_extractor.SUBDERE_DPA_URL, timeout=10)
+
+            with (
+                patch.object(subdere_extractor, "RAW_DIR", tmpdir),
+                patch.object(
+                    subdere_extractor, "_stealth_get", return_value=mock_response({}, 503)
+                ),
+            ):
+                self.assertIsNone(subdere_extractor.download_subdere_file())
+
+
+class AutoridadesLocalesFetchCoverageTests(unittest.TestCase):
+    """Prueba la integración oficial/Wikipedia con respuestas pequeñas y offline."""
+
+    def test_fetch_alcalde_titles_filters_index_and_unrelated_links(self):
+        response = mock_response(
+            {
+                "parse": {
+                    "links": [
+                        {"title": "Anexo:Alcaldes de Ñuñoa"},
+                        {"title": autoridades_locales_extractor.ALCALDES_INDICE_TITULO},
+                        {"title": "Alcaldes de Chile"},
+                    ]
+                }
+            }
+        )
+        with patch.object(
+            autoridades_locales_extractor, "fetch_with_retry", return_value=response
+        ) as fetch:
+            titles = autoridades_locales_extractor.fetch_alcalde_titles()
+
+        self.assertEqual(titles, ["Anexo:Alcaldes de Ñuñoa"])
+        self.assertEqual(fetch.call_args.args[0], autoridades_locales_extractor.MEDIAWIKI_API)
+        self.assertEqual(fetch.call_args.kwargs["timeout"], 30)
+
+    def test_fetch_alcaldes_wikitext_batches_and_skips_missing_pages(self):
+        titles = [f"Anexo:Alcaldes de Comuna {index}" for index in range(51)]
+        responses = [
+            mock_response(
+                {
+                    "query": {
+                        "pages": [
+                            {
+                                "title": titles[0],
+                                "revisions": [{"slots": {"main": {"content": "wiki first"}}}],
+                            },
+                            {"title": titles[1], "missing": True},
+                            {"title": titles[2], "revisions": []},
+                        ]
+                    }
+                }
+            ),
+            mock_response(
+                {
+                    "query": {
+                        "pages": [
+                            {
+                                "title": titles[50],
+                                "revisions": [{"slots": {"main": {"content": "wiki last"}}}],
+                            }
+                        ]
+                    }
+                }
+            ),
+        ]
+        with patch.object(
+            autoridades_locales_extractor, "fetch_with_retry", side_effect=responses
+        ) as fetch:
+            content = autoridades_locales_extractor.fetch_alcaldes_wikitext(titles)
+
+        self.assertEqual(content, {titles[0]: "wiki first", titles[50]: "wiki last"})
+        self.assertEqual(fetch.call_count, 2)
+        self.assertEqual(fetch.call_args_list[0].kwargs["params"]["titles"].count("|"), 49)
+        self.assertEqual(fetch.call_args_list[1].kwargs["params"]["titles"], titles[50])
+
+    def test_fetch_alcaldes_keeps_bcn_names_and_uses_wikipedia_when_bcn_is_blank(self):
+        titles = ["Anexo:Alcaldes de Ñuñoa", "Anexo:Alcaldes de Iquique"]
+        wikitext = dict.fromkeys(titles, "fixture")
+        bcn_rows = [
+            {"comuna": "Ñuñoa", "nombre": None},
+            {"comuna": "Iquique", "nombre": "Autoridad oficial"},
+        ]
+        with (
+            patch.object(
+                autoridades_locales_extractor,
+                "_load_comunas_lookup",
+                return_value={"nunoa": ("13120", "13"), "iquique": ("01101", "01")},
+            ),
+            patch.object(
+                autoridades_locales_extractor, "fetch_alcaldes_bcn", return_value=bcn_rows
+            ),
+            patch.object(
+                autoridades_locales_extractor, "fetch_alcalde_titles", return_value=titles
+            ),
+            patch.object(
+                autoridades_locales_extractor, "fetch_alcaldes_wikitext", return_value=wikitext
+            ),
+            patch.object(
+                autoridades_locales_extractor,
+                "_extract_alcalde_actual",
+                side_effect=[("Wikipedia Ñuñoa", "2024-12-06"), ("Wikipedia Iquique", None)],
+            ),
+        ):
+            rows = autoridades_locales_extractor.fetch_alcaldes()
+
+        self.assertEqual(
+            rows,
+            [
+                {"comuna": "Ñuñoa", "nombre": "Wikipedia Ñuñoa", "periodo_inicio": "2024-12-06"},
+                {"comuna": "Iquique", "nombre": "Autoridad oficial", "periodo_inicio": None},
+            ],
+        )
+
+    def test_fetch_alcaldes_degrades_to_wikipedia_after_complete_bcn_failure(self):
+        title = "Anexo:Alcaldes de Concepción (Chile)"
+        with (
+            patch.object(
+                autoridades_locales_extractor,
+                "_load_comunas_lookup",
+                return_value={"concepcion": ("08101", "08")},
+            ),
+            patch.object(
+                autoridades_locales_extractor,
+                "fetch_alcaldes_bcn",
+                side_effect=RuntimeError("BCN unavailable"),
+            ),
+            patch.object(
+                autoridades_locales_extractor, "fetch_alcalde_titles", return_value=[title]
+            ),
+            patch.object(
+                autoridades_locales_extractor,
+                "fetch_alcaldes_wikitext",
+                return_value={title: "wikitext"},
+            ),
+            patch.object(
+                autoridades_locales_extractor,
+                "_extract_alcalde_actual",
+                return_value=("Wikipedia titular", "2024-12-06"),
+            ),
+        ):
+            rows = autoridades_locales_extractor.fetch_alcaldes()
+
+        self.assertEqual(
+            rows,
+            [
+                {
+                    "comuna": "Concepción",
+                    "nombre": "Wikipedia titular",
+                    "periodo_inicio": "2024-12-06",
+                }
+            ],
+        )
+
+    def test_fetch_gobernadores_parses_links_and_skips_rows_without_region(self):
+        import types
+
+        class Node:
+            def __init__(self, *, text="", title=None, children=None):
+                self.text = text
+                self.attrib = {"title": title} if title else {}
+                self.children = children or {}
+
+            def css(self, selector):
+                return self.children.get(selector, [])
+
+        links = [
+            Node(title="Gobernador regional de Valparaíso", text="Valparaíso"),
+            Node(title="Persona", text="Gobernador titular"),
+            Node(title="Partido Socialista", text="PS"),
+            Node(title="Coalición", text="Coalición C"),
+        ]
+        valid_row = Node(children={"td": [Node()], "a": links})
+        no_region_row = Node(children={"td": [Node()], "a": [Node(title="Persona", text="Nombre")]})
+        header_row = Node(children={"td": [], "a": []})
+        table = Node(children={"tr": [header_row, valid_row, no_region_row]})
+        page = Node(children={"table.wikitable": [table]})
+        fetchers = types.ModuleType("scrapling.fetchers")
+        fetchers.Fetcher = types.SimpleNamespace(get=MagicMock(return_value=page))
+        package = types.ModuleType("scrapling")
+        package.__path__ = []
+        with patch.dict(sys.modules, {"scrapling": package, "scrapling.fetchers": fetchers}):
+            rows = autoridades_locales_extractor.fetch_gobernadores()
+
+        self.assertEqual(
+            rows,
+            [
+                {
+                    "region": "Valparaíso",
+                    "nombre": "Gobernador titular",
+                    "partido": "Partido Socialista",
+                    "pacto": "Coalición C",
+                }
+            ],
+        )
+
+    def test_fetch_gobernadores_degrades_on_fetch_failure_or_missing_table(self):
+        import types
+
+        fetchers = types.ModuleType("scrapling.fetchers")
+        fetchers.Fetcher = types.SimpleNamespace(get=MagicMock(side_effect=OSError("offline")))
+        package = types.ModuleType("scrapling")
+        package.__path__ = []
+        with patch.dict(sys.modules, {"scrapling": package, "scrapling.fetchers": fetchers}):
+            self.assertEqual(autoridades_locales_extractor.fetch_gobernadores(), [])
+
+        empty_page = MagicMock()
+        empty_page.css.return_value = []
+        fetchers.Fetcher.get = MagicMock(return_value=empty_page)
+        with patch.dict(sys.modules, {"scrapling": package, "scrapling.fetchers": fetchers}):
+            self.assertEqual(autoridades_locales_extractor.fetch_gobernadores(), [])
+
+    def test_normalize_rejects_wrong_source_shapes(self):
+        extractor = autoridades_locales_extractor.AutoridadesLocalesExtractor()
+        with self.assertRaisesRegex(TypeError, "gobernadores debe ser list"):
+            extractor.normalize({"gobernadores": ""})
+        with self.assertRaisesRegex(TypeError, "alcaldes debe ser list"):
+            extractor.normalize({"gobernadores": [], "alcaldes": ""})
+        with self.assertRaisesRegex(TypeError, "comunas_lookup debe ser dict"):
+            extractor.normalize({"gobernadores": [], "alcaldes": [], "comunas_lookup": []})
+
+    def test_process_writes_metadata_and_warns_when_mayor_coverage_is_low(self):
+        raw_data = {
+            "gobernadores": [],
+            "alcaldes": [{"comuna": "Ñuñoa", "nombre": None, "periodo_inicio": None}],
+            "comunas_lookup": {"nunoa": ("13120", "13")},
+        }
+        with tempfile.TemporaryDirectory() as tmpdir:
+            staging = Path(tmpdir) / "staging"
+            staging.mkdir()
+            csv_path = staging / "autoridades_locales.csv"
+            metadata_path = staging / "autoridades_locales.metadata.json"
+            output = io.StringIO()
+            with (
+                patch.object(autoridades_locales_extractor, "STAGING_DIR", str(staging)),
+                patch.object(autoridades_locales_extractor, "STAGING_CSV_PATH", str(csv_path)),
+                patch.object(autoridades_locales_extractor, "METADATA_PATH", str(metadata_path)),
+                patch.object(autoridades_locales_extractor, "MIN_ALCALDES_CON_TITULAR", 1),
+                patch.object(
+                    autoridades_locales_extractor.AutoridadesLocalesExtractor,
+                    "fetch",
+                    return_value=raw_data,
+                ),
+                contextlib.redirect_stdout(output),
+            ):
+                result = autoridades_locales_extractor.process_autoridades_locales()
+
+            metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+            frame = pl.read_csv(csv_path)
+
+        self.assertEqual(result, str(csv_path))
+        self.assertEqual(metadata["record_count"], 1)
+        self.assertEqual(metadata["source_mode"], "live")
+        self.assertEqual(frame["estado_mandato"].to_list(), ["sin_identificar"])
+        self.assertIn("0/1 comunas con alcalde identificado", output.getvalue())
+
+    def test_process_aborts_when_governor_count_violates_contract(self):
+        raw_data = {
+            "gobernadores": [
+                {"region": "Valparaíso", "nombre": "Persona", "partido": "P", "pacto": "C"}
+            ],
+            "alcaldes": [],
+            "comunas_lookup": {},
+        }
+        with (
+            patch.object(
+                autoridades_locales_extractor.AutoridadesLocalesExtractor,
+                "fetch",
+                return_value=raw_data,
+            ),
+            self.assertRaisesRegex(SystemExit, "Gobernadores esperados"),
+        ):
+            autoridades_locales_extractor.process_autoridades_locales()

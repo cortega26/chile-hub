@@ -1,3 +1,4 @@
+import contextlib
 import datetime
 import json
 import os
@@ -7,7 +8,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from typing import ClassVar
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import polars as pl
 import requests
@@ -5509,6 +5510,192 @@ class HfDatasetCardTests(unittest.TestCase):
             self.assertRaisesRegex(SystemExit, "quedó vacía"),
         ):
             publish_hf_dataset.main()
+
+
+class HuggingFacePublicationBoundaryTests(unittest.TestCase):
+    """Protege el filtro legal y el contenido del mirror sin subirlo a HF."""
+
+    @staticmethod
+    def _write_json(path, payload):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(payload), encoding="utf-8")
+
+    @contextlib.contextmanager
+    def _project(self, catalog, registry, missing=()):
+        from scripts import publish_hf_dataset
+
+        missing = set(missing)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            normalized = root / "data/normalized"
+            normalized.mkdir(parents=True)
+            catalog_path = root / "data/dataset_catalog_config.json"
+            registry_path = root / "data/source_registry.json"
+            self._write_json(catalog_path, catalog)
+            self._write_json(registry_path, registry)
+            for entry in catalog.values():
+                parquet = entry.get("outputs", {}).get("parquet")
+                if parquet and parquet not in missing:
+                    source = root / parquet
+                    source.parent.mkdir(parents=True, exist_ok=True)
+                    source.write_bytes(b"parquet-fixture")
+            for filename in publish_hf_dataset.CATALOG_JSON_FILES:
+                relative = f"data/normalized/{filename}"
+                if relative not in missing:
+                    (normalized / filename).write_text("{}", encoding="utf-8")
+            card_template = root / "dataset-card.md"
+            card_template.write_text(
+                "---\n{{DATASET_COUNT}}\n{{DATASET_TABLE}}\n{{DATASET_CONFIGS}}\n---\n",
+                encoding="utf-8",
+            )
+            with (
+                patch.object(publish_hf_dataset, "ROOT_DIR", root),
+                patch.object(publish_hf_dataset, "NORMALIZED_DIR", normalized),
+                patch.object(publish_hf_dataset, "CATALOG_PATH", catalog_path),
+                patch.object(publish_hf_dataset, "SOURCE_REGISTRY_PATH", registry_path),
+                patch.object(publish_hf_dataset, "CARD_TEMPLATE_PATH", card_template),
+            ):
+                yield publish_hf_dataset, root, normalized
+
+    def test_selection_uses_stable_registry_and_keeps_alias_names(self):
+        catalog = {
+            "comunas": {
+                "outputs": {"parquet": "data/normalized/comunas.parquet"},
+                "reuse_policy": {"redistribution_ok": True, "license": "CC BY"},
+                "expected_record_count": 346,
+            },
+            "comunas_enriquecidas": {
+                "outputs": {"parquet": "data/normalized/comunas.parquet"},
+                "reuse_policy": {"redistribution_ok": True, "license": "CC BY"},
+            },
+            "experimental": {
+                "outputs": {"parquet": "data/normalized/experimental.parquet"},
+                "reuse_policy": {"redistribution_ok": True},
+            },
+            "without_output": {"reuse_policy": {"redistribution_ok": True}},
+        }
+        registry = {
+            "comunas": {"dataset": "comunas", "publication_track": "stable_publishable"},
+            "alias": {
+                "dataset": "comunas_enriquecidas",
+                "publication_track": "stable_publishable",
+            },
+            "candidate": {"dataset": "experimental", "publication_track": "candidate"},
+            "invalid": "ignored registry entry",
+        }
+        with self._project(catalog, registry) as (publisher, _root, normalized):
+            entries, catalog_files = publisher.select_publishable_files()
+
+        self.assertEqual([name for name, _path in entries], ["comunas", "comunas_enriquecidas"])
+        self.assertEqual(entries[0][1], entries[1][1])
+        self.assertEqual(len(catalog_files), 3)
+        self.assertTrue(all(path.parent == normalized for path in catalog_files))
+
+    def test_selection_rejects_unapproved_redistribution_and_missing_parquet(self):
+        stable = {"dataset": "dataset", "publication_track": "stable_publishable"}
+        base = {"outputs": {"parquet": "data/normalized/dataset.parquet"}}
+
+        with self.subTest(reason="redistribution not approved"):
+            catalog = {"dataset": {**base, "reuse_policy": {"redistribution_ok": False}}}
+            with self._project(catalog, [stable]) as (publisher, _root, _normalized):
+                with self.assertRaisesRegex(SystemExit, "redistribution_ok != True"):
+                    publisher.select_publishable_files()
+
+        with self.subTest(reason="published file missing"):
+            catalog = {"dataset": {**base, "reuse_policy": {"redistribution_ok": True}}}
+            with self._project(catalog, [stable], missing=[base["outputs"]["parquet"]]) as (
+                publisher,
+                _root,
+                _normalized,
+            ):
+                with self.assertRaisesRegex(SystemExit, "falta su Parquet"):
+                    publisher.select_publishable_files()
+
+    def test_selection_rejects_missing_parquet_mapping_or_catalog_json(self):
+        stable = {"dataset": "dataset", "publication_track": "stable_publishable"}
+        policy = {"reuse_policy": {"redistribution_ok": True}}
+
+        with self.subTest(reason="parquet mapping missing"):
+            with self._project(
+                {"dataset": {**policy, "outputs": {"csv": "dataset.csv"}}}, [stable]
+            ) as (
+                publisher,
+                _root,
+                _normalized,
+            ):
+                with self.assertRaisesRegex(SystemExit, "sin clave 'parquet'"):
+                    publisher.select_publishable_files()
+
+        with self.subTest(reason="catalog companion missing"):
+            catalog = {
+                "dataset": {
+                    **policy,
+                    "outputs": {"parquet": "data/normalized/dataset.parquet"},
+                }
+            }
+            with self._project(
+                catalog,
+                [stable],
+                missing=["data/normalized/datapackage.json"],
+            ) as (publisher, _root, _normalized):
+                with self.assertRaisesRegex(SystemExit, "falta .*datapackage.json"):
+                    publisher.select_publishable_files()
+
+    def test_upload_builds_safe_card_and_deletes_stale_remote_parquets(self):
+        import types
+
+        catalog = {
+            "comunas": {
+                "outputs": {"parquet": "data/normalized/comunas.parquet"},
+                "reuse_policy": {"redistribution_ok": True, "license": "CC BY"},
+                "expected_record_count": 346,
+            },
+            "experimental": {
+                "outputs": {"parquet": "data/normalized/experimental.parquet"},
+                "reuse_policy": {"redistribution_ok": True},
+            },
+        }
+        registry = [
+            {"dataset": "comunas", "publication_track": "stable_publishable"},
+            {"dataset": "experimental", "publication_track": "candidate"},
+        ]
+        with self._project(catalog, registry) as (publisher, _root, _normalized):
+            api = MagicMock()
+            uploaded = {}
+
+            def capture_upload(**kwargs):
+                uploaded.update(kwargs)
+                uploaded["files"] = sorted(
+                    str(path.relative_to(kwargs["folder_path"]))
+                    for path in Path(kwargs["folder_path"]).rglob("*")
+                    if path.is_file()
+                )
+
+            api.upload_folder.side_effect = capture_upload
+            hub = types.ModuleType("huggingface_hub")
+            hub.HfApi = MagicMock(return_value=api)
+            with (
+                patch.object(publisher, "_read_project_version", return_value="9.8.7"),
+                patch.dict(sys.modules, {"huggingface_hub": hub}),
+            ):
+                publisher.main(["--repo-id", "example/chile-hub"])
+
+        api.create_repo.assert_called_once_with(
+            "example/chile-hub", repo_type="dataset", exist_ok=True
+        )
+        self.assertEqual(uploaded["repo_id"], "example/chile-hub")
+        self.assertEqual(uploaded["delete_patterns"], ["data/*.parquet"])
+        self.assertEqual(
+            uploaded["files"],
+            [
+                "README.md",
+                "artifact_manifest.json",
+                "data/comunas.parquet",
+                "datapackage.json",
+                "dataset_catalog.json",
+            ],
+        )
+        self.assertIn("9.8.7", uploaded["commit_message"])
 
 
 class DatasetSeoTests(unittest.TestCase):
