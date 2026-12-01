@@ -14,6 +14,11 @@ son la bitácora automática generada desde los Conventional Commits.
 
 ## 1.58.0 - 2026-12-01
 
+> 🎯 **Resumen:** Separa la evolución del SDK de la actualización de datos:
+> PyPI y GitHub Latest comparten una versión SemVer, mientras cada snapshot de
+> datos verificado recibe un tag `data-*` fijable. Así, los datos pueden
+> actualizarse sin publicar una nueva versión del software.
+
 ### Mantenimiento
 
 - **ci**: Sync coverage badge from verified tests [skip ci]
