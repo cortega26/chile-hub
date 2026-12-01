@@ -16,24 +16,41 @@ from ._helpers import (
 def validate_censo_comunal(
     df_censo: pl.DataFrame, metadata: dict[str, Any] | None
 ) -> dict[str, Any]:
-    errors = []
     row_count = df_censo.height
+    age_columns = (
+        "poblacion_0_14",
+        "poblacion_15_29",
+        "poblacion_30_44",
+        "poblacion_45_64",
+        "poblacion_65_mas",
+    )
+    required_columns = ["codigo_comuna", "poblacion_censada", *age_columns]
+    missing = _missing_columns(df_censo, required_columns)
+    if missing:
+        return {
+            "dataset": "censo_comunal",
+            "status": "error",
+            "record_count": row_count,
+            "errors": [f"missing required columns: {missing}"],
+            "warnings": [],
+        }
+
+    errors = []
     if row_count == 0:
         errors.append("censo_comunal dataset is empty")
     if row_count != 346:
         errors.append(f"censo_comunal expected 346 communes, found {row_count}")
     if row_count - df_censo["codigo_comuna"].n_unique() > 0:
         errors.append("codigo_comuna must be unique in censo_comunal")
-    age_total = sum(
-        df_censo[column]
-        for column in (
-            "poblacion_0_14",
-            "poblacion_15_29",
-            "poblacion_30_44",
-            "poblacion_45_64",
-            "poblacion_65_mas",
-        )
-    )
+    required_value_columns = ("codigo_comuna", "poblacion_censada", *age_columns)
+    null_counts = df_censo.select(
+        [pl.col(column).null_count().alias(column) for column in required_value_columns]
+    ).row(0, named=True)
+    null_values = {column: count for column, count in null_counts.items() if count}
+    if null_values:
+        errors.append(f"required censo_comunal values contain nulls: {null_values}")
+
+    age_total = sum(df_censo[column] for column in age_columns)
     if df_censo.filter(age_total != df_censo["poblacion_censada"]).height > 0:
         errors.append("age bands must sum to poblacion_censada")
     return {
@@ -50,6 +67,24 @@ def validate_censo_hogares_viviendas(
     metadata: dict[str, Any] | None,
     valid_commune_codes: list[str] | None = None,
 ) -> dict[str, Any]:
+    row_count = df.height
+    count_columns = (
+        "viviendas_censadas",
+        "viviendas_particulares_ocupadas",
+        "viviendas_particulares_desocupadas",
+        "viviendas_colectivas",
+    )
+    required_columns = ["codigo_comuna", *count_columns]
+    missing = _missing_columns(df, required_columns)
+    if missing:
+        return {
+            "dataset": "censo_hogares_viviendas",
+            "status": "error",
+            "record_count": row_count,
+            "errors": [f"missing required columns: {missing}"],
+            "warnings": [],
+        }
+
     errors = []
     if df.height != 346:
         errors.append(f"censo_hogares_viviendas expected 346 communes, found {df.height}")
@@ -59,6 +94,17 @@ def validate_censo_hogares_viviendas(
         unknown = set(df["codigo_comuna"].drop_nulls().to_list()) - set(valid_commune_codes)
         if unknown:
             errors.append(f"censo_hogares_viviendas references unknown communes: {sorted(unknown)}")
+    required_value_columns = (
+        "codigo_comuna",
+        *count_columns,
+    )
+    null_counts = df.select(
+        [pl.col(column).null_count().alias(column) for column in required_value_columns]
+    ).row(0, named=True)
+    null_values = {column: count for column, count in null_counts.items() if count}
+    if null_values:
+        errors.append(f"required censo_hogares_viviendas values contain nulls: {null_values}")
+
     inconsistent = df.filter(
         pl.col("viviendas_particulares_ocupadas")
         + pl.col("viviendas_particulares_desocupadas")

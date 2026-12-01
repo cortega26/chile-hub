@@ -103,6 +103,8 @@ chile-hub path empresas --output parquet
    Algunos nombres pueden diferir de la inscripción original.
 7. **Duplicados posibles.** Una misma empresa puede aparecer más de una vez si
    tuvo múltiples actuaciones registradas en el RES.
+8. **Campos no informados.** Si el RES omite la razón social o el tipo societario,
+   el valor se conserva como `null`; no se completa con datos inferidos.
 
 ## Notas de integración con chile-hub
 

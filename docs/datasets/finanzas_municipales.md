@@ -49,7 +49,8 @@ versionado en git). Si un ciclo mensual falla, el build retiene el último snaps
 bueno — ver `source_mode` y `refreshed_at_utc` en
 `data/staging/finanzas_municipales.metadata.json` para la vigencia efectiva.
 Antártica (`12202`) no tiene municipio en SINIM y queda fuera de la serie por
-diseño (contrato `coverage_policy: "partial_expected"`).
+diseño (contrato `coverage_policy: "partial_expected"`). Los valores ausentes
+en las métricas se conservan como `null`, no como cero.
 
 ## Registro de cambios
 

@@ -315,6 +315,31 @@ class ValidateCensoComunalTests(unittest.TestCase):
         self.assertEqual(result["status"], "error")
         self.assertTrue(any("sum" in e for e in result["errors"]))
 
+    def test_null_population_band_is_error(self):
+        rows = [
+            {
+                "codigo_comuna": f"{i:05d}",
+                "poblacion_censada": 5,
+                "poblacion_0_14": None if i == 1 else 1,
+                "poblacion_15_29": 1,
+                "poblacion_30_44": 1,
+                "poblacion_45_64": 1,
+                "poblacion_65_mas": 1,
+            }
+            for i in range(1, 347)
+        ]
+
+        result = validate_censo_comunal(self._make_censo(rows), None)
+
+        self.assertEqual(result["status"], "error")
+        self.assertTrue(any("null" in error.lower() for error in result["errors"]))
+
+    def test_missing_required_columns_returns_validation_error(self):
+        result = validate_censo_comunal(pl.DataFrame({"codigo_comuna": ["01101"]}), None)
+
+        self.assertEqual(result["status"], "error")
+        self.assertTrue(any("missing required columns" in error for error in result["errors"]))
+
 
 # ── validate_censo_hogares_viviendas ──────────────────────────────────────────
 
@@ -363,6 +388,30 @@ class ValidateCensoHogaresViviendasTests(unittest.TestCase):
         result = validate_censo_hogares_viviendas(df, None)
         self.assertEqual(result["status"], "error")
         self.assertTrue(any("inconsistent" in e for e in result["errors"]))
+
+    def test_null_housing_count_is_error(self):
+        rows = [
+            {
+                "codigo_comuna": f"{i:05d}",
+                "viviendas_censadas": 60,
+                "viviendas_particulares_ocupadas": None if i == 1 else 40,
+                "viviendas_particulares_desocupadas": 15,
+                "viviendas_colectivas": 5,
+                "hogares_censados": 40,
+            }
+            for i in range(1, 347)
+        ]
+
+        result = validate_censo_hogares_viviendas(self._make_df(rows), None)
+
+        self.assertEqual(result["status"], "error")
+        self.assertTrue(any("null" in error.lower() for error in result["errors"]))
+
+    def test_missing_required_columns_returns_validation_error(self):
+        result = validate_censo_hogares_viviendas(pl.DataFrame({"codigo_comuna": ["01101"]}), None)
+
+        self.assertEqual(result["status"], "error")
+        self.assertTrue(any("missing required columns" in error for error in result["errors"]))
 
 
 # ── validate_indicadores ──────────────────────────────────────────────────────
@@ -1217,6 +1266,10 @@ class ValidatorContractProperties(unittest.TestCase):
             validate_establecimientos_salud,
             validate_establecimientos_educacionales,
         ]
+        VALIDATORS_WITH_SCHEMA_GUARDS = {
+            validate_censo_comunal,
+            validate_censo_hogares_viviendas,
+        }
 
         @given(
             n_cols=st.integers(min_value=0, max_value=10),
@@ -1236,14 +1289,16 @@ class ValidatorContractProperties(unittest.TestCase):
                 _check_validator(validator, df, metadata={"source_mode": "live"})
 
         def _check_validator(validator, df, *, metadata=None):
-            try:
-                args = (df,) if metadata is None else (df, metadata)
+            args = (df,) if metadata is None else (df, metadata)
+            if validator in VALIDATORS_WITH_SCHEMA_GUARDS:
                 result = validator(*args)
-            except Exception:
-                # Crash ante entradas arbitrarias es aceptable (ej. falta
-                # de columna requerida). Hypothesis encuentra estos casos
-                # para que se documenten, no para que fallen el build.
-                return
+            else:
+                try:
+                    result = validator(*args)
+                except Exception:
+                    # Varios validadores aún dependen de que el extractor
+                    # suministre su esquema y este generador usa columnas aleatorias.
+                    return
             _assert_validator_contract(validator.__name__, result)
 
         def _assert_validator_contract(name, result):
@@ -1382,6 +1437,38 @@ class VerifyDatasetContractTests(unittest.TestCase):
         result = self._verify(df=df)
         self.assertEqual(result["status"], "error")
         self.assertTrue(any("nulos" in e for e in result["errors"]))
+
+    def test_null_in_nonnullable_required_column(self):
+        df = pl.DataFrame(
+            {
+                "codigo_comuna": ["01101", "01107", "01105"],
+                "nombre_comuna": ["Iquique", None, "Pica"],
+                "nombre_comuna_clean": ["iquique", "alto hospicio", "pica"],
+                "codigo_region": ["01", "01", "01"],
+            }
+        )
+
+        result = self._verify(df=df)
+
+        self.assertEqual(result["status"], "error")
+        self.assertTrue(
+            any("nombre_comuna" in error and "nulos" in error for error in result["errors"])
+        )
+
+    def test_null_in_declared_nullable_column_is_allowed(self):
+        contract = {**_COMMUNES_CONTRACT, "nullable_columns": ["nombre_comuna"]}
+        df = pl.DataFrame(
+            {
+                "codigo_comuna": ["01101", "01107", "01105"],
+                "nombre_comuna": ["Iquique", None, "Pica"],
+                "nombre_comuna_clean": ["iquique", "alto hospicio", "pica"],
+                "codigo_region": ["01", "01", "01"],
+            }
+        )
+
+        result = self._verify(contract=contract, df=df)
+
+        self.assertEqual(result["status"], "ok")
 
     def test_fixed_width_violation(self):
         df = pl.DataFrame(

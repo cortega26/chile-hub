@@ -16,7 +16,12 @@
     "codigo_comuna": "string",
     "ingresos_totales": "float"
   },
-  "nullable_columns": [],
+  "nullable_columns": [
+    "fondo_comun_municipal",
+    "gastos_totales",
+    "ingresos_propios_permanentes",
+    "ingresos_totales"
+  ],
   "fixed_width_columns": {
     "codigo_comuna": 5
   },

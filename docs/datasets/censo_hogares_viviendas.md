@@ -30,6 +30,8 @@ ORDER BY hogares_censados DESC;
 ## Limitaciones
 
 Los valores representan el Censo 2024 y no deben interpretarse como estimaciones intercensales.
+`promedio_personas_hogar` puede ser `null` si la fuente no informa el valor (por
+ejemplo, cuando la comuna no registra hogares); no se imputa un promedio.
 
 <!-- START_DATASET_SCHEMA -->
 

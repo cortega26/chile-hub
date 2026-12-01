@@ -30,7 +30,7 @@ ORDER BY establecimientos DESC;
 
 ## Limitaciones
 
-El directorio mezcla establecimientos públicos y privados y conserva las clasificaciones entregadas por MINSAL. La ausencia de coordenadas no se imputa.
+El directorio mezcla establecimientos públicos y privados y conserva las clasificaciones entregadas por MINSAL. La ausencia de coordenadas o clasificaciones no se imputa; esos valores se mantienen como `null`.
 
 ## Registro de cambios
 
