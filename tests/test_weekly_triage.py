@@ -15,7 +15,8 @@ import subprocess
 import sys
 from pathlib import Path
 
-from scripts.weekly_triage import ROOT_DIR, collect_signals, render
+from scripts import weekly_triage
+from scripts.weekly_triage import ROOT_DIR, Signal, collect_signals, render
 
 SCRIPT = ROOT_DIR / "scripts" / "weekly_triage.py"
 
@@ -172,3 +173,46 @@ def test_script_is_stdlib_only():
     source = Path(SCRIPT).read_text(encoding="utf-8")
     for forbidden in ("import polars", "import requests", "from src."):
         assert forbidden not in source
+
+
+def test_cli_main_handles_count_stdout_and_output_file_modes(tmp_path, capsys):
+    normalized = tmp_path / "normalized"
+    normalized.mkdir()
+    (normalized / "hub_health.json").write_text("{", encoding="utf-8")
+
+    assert weekly_triage.main(["--normalized-dir", str(normalized), "--count"]) == 0
+    assert capsys.readouterr().out.strip() == "1"
+
+    assert weekly_triage.main(["--normalized-dir", str(normalized)]) == 0
+    assert "Sin datos de salud" in capsys.readouterr().out
+
+    output = tmp_path / "weekly.md"
+    assert weekly_triage.main(["--normalized-dir", str(normalized), "--output", str(output)]) == 0
+    assert "triage: 1 señal(es)" in capsys.readouterr().out
+    assert "Sin datos de salud" in output.read_text(encoding="utf-8")
+
+
+def test_actionable_warning_list_is_capped_with_a_remainder_note():
+    health = _health(
+        *(
+            _entry(f"dataset-{index}", actionable_warning_count=index, recommended_action=None)
+            for index in range(1, 8)
+        )
+    )
+
+    signal = next(
+        signal
+        for signal in collect_signals(health, _quality(), {})
+        if "Advertencias" in signal.title
+    )
+
+    assert len(signal.items) == 7
+    assert signal.items[-1] == "… y 1 capa(s) más."
+    assert all("sin acción sugerida" in item for item in signal.items[:6])
+
+
+def test_render_omits_a_note_when_signal_has_none():
+    report = render([Signal("Info", ["detalle"])], {}, {})
+
+    assert "- detalle" in report
+    assert "> " not in report

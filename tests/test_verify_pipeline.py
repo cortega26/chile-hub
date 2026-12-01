@@ -164,6 +164,18 @@ class VerifyGoldenCopyTests(unittest.TestCase):
         for p in self._path_patchers:
             p.stop()
 
+    def _assert_report_rejected(self, filename, verifier, mutate, message):
+        report = _read_json(self._golden_dir / "data" / "normalized" / filename)
+        mutate(report)
+        with (
+            patch.object(vp, "load_json", return_value=report),
+            patch("builtins.print") as print_mock,
+        ):
+            with self.assertRaises(SystemExit):
+                verifier()
+        self.assertTrue(print_mock.called)
+        self.assertRegex(str(print_mock.call_args.args[0]), message)
+
     # -- happy path (golden copy must pass) --------------------------------
 
     def test_artifact_manifest_passes(self) -> None:
@@ -734,6 +746,411 @@ class VerifyGoldenCopyTests(unittest.TestCase):
                     self.assertRaises(SystemExit),
                 ):
                     vp.verify_pipeline_metadata()
+
+    def test_hub_health_rejects_invalid_aggregate_and_dataset_fields(self) -> None:
+        def set_entry(data, key, value):
+            data["datasets"][0][key] = value
+
+        cases = [
+            ("dataset count", lambda data: data.__setitem__("dataset_count", -1), "dataset_count"),
+            (
+                "retired count type",
+                lambda data: data.__setitem__("retired_count", "1"),
+                "retired_count",
+            ),
+            (
+                "retired count range",
+                lambda data: data.__setitem__("retired_count", len(vp.REQUIRED_DATASETS) + 1),
+                "retired_count greater",
+            ),
+            (
+                "overall status",
+                lambda data: data.__setitem__("overall_status", "unknown"),
+                "overall_status",
+            ),
+            (
+                "aggregate count",
+                lambda data: data.__setitem__("publishable_count", None),
+                "missing publishable_count",
+            ),
+            (
+                "review count",
+                lambda data: data.__setitem__("review_due_count", -1),
+                "invalid review_due_count",
+            ),
+            ("dataset set", lambda data: data.__setitem__("datasets", []), "unexpected datasets"),
+            ("severity", lambda data: set_entry(data, "severity", "critical"), "invalid severity"),
+            (
+                "source mode",
+                lambda data: set_entry(data, "source_mode", "weekly"),
+                "invalid source_mode",
+            ),
+            (
+                "freshness",
+                lambda data: set_entry(data, "freshness_status", "ancient"),
+                "invalid freshness_status",
+            ),
+            (
+                "validation",
+                lambda data: set_entry(data, "validation_status", "error"),
+                "unexpected validation_status",
+            ),
+            (
+                "publishability",
+                lambda data: set_entry(data, "publishability_status", "blocked"),
+                "invalid publishability_status",
+            ),
+            (
+                "degradation",
+                lambda data: set_entry(data, "degradation_status", "severe"),
+                "invalid degradation_status",
+            ),
+            (
+                "coverage",
+                lambda data: set_entry(data, "coverage_status", "unknown-ish"),
+                "invalid coverage_status",
+            ),
+            (
+                "drift",
+                lambda data: set_entry(data, "drift_status", "maybe"),
+                "invalid drift_status",
+            ),
+            ("retired", lambda data: set_entry(data, "retired", "false"), "non-boolean retired"),
+            (
+                "actionable warning type",
+                lambda data: set_entry(data, "actionable_warning_count", "1"),
+                "invalid actionable_warning_count",
+            ),
+            (
+                "actionable warning range",
+                lambda data: set_entry(data, "actionable_warning_count", 100),
+                "greater than warning_count",
+            ),
+        ]
+        for name, mutate, message in cases:
+            with self.subTest(case=name):
+                self._assert_report_rejected(
+                    "hub_health.json", vp.verify_hub_health, mutate, message
+                )
+
+        healthy = _read_json(self._golden_dir / "data" / "normalized" / "hub_health.json")
+        healthy["warning_count"] = 0
+        healthy["top_issue"] = None
+        with patch.object(vp, "load_json", return_value=healthy):
+            vp.verify_hub_health()
+
+    def test_overview_rejects_invalid_package_and_dataset_fields(self) -> None:
+        def set_entry(data, key, value):
+            data["datasets"][0][key] = value
+
+        cases = [
+            ("dataset count", lambda data: data.__setitem__("dataset_count", -1), "dataset_count"),
+            (
+                "overall status",
+                lambda data: data.__setitem__("overall_status", "bad"),
+                "overall_status",
+            ),
+            (
+                "shared artifact count",
+                lambda data: data.__setitem__("shared_artifact_count", 0),
+                "shared_artifact_count",
+            ),
+            ("package count", lambda data: data.__setitem__("package_count", 0), "package_count"),
+            (
+                "missing primary package",
+                lambda data: data.__setitem__("primary_package", None),
+                "missing primary_package",
+            ),
+            (
+                "package path",
+                lambda data: data["primary_package"].__setitem__("path", "other.zip"),
+                "primary_package.path",
+            ),
+            (
+                "package type",
+                lambda data: data["primary_package"].__setitem__("package_type", "tar"),
+                "primary_package.package_type",
+            ),
+            (
+                "checksum algorithm",
+                lambda data: data["primary_package"].__setitem__("checksum_algorithm", "md5"),
+                "primary_package.checksum_algorithm",
+            ),
+            (
+                "checksum path",
+                lambda data: data["primary_package"].__setitem__("checksum_path", "other"),
+                "primary_package.checksum_path",
+            ),
+            (
+                "verification command",
+                lambda data: data["primary_package"].__setitem__("verification_command", "verify"),
+                "primary_package.verification_command",
+            ),
+            (
+                "report keys",
+                lambda data: data.__setitem__("report_keys", []),
+                "incomplete report_keys",
+            ),
+            ("dataset set", lambda data: data.__setitem__("datasets", []), "unexpected datasets"),
+            (
+                "source mode",
+                lambda data: set_entry(data, "source_mode", "weekly"),
+                "invalid source_mode",
+            ),
+            (
+                "validation status",
+                lambda data: set_entry(data, "validation_status", "error"),
+                "unexpected validation_status",
+            ),
+            (
+                "freshness status",
+                lambda data: set_entry(data, "freshness_status", "ancient"),
+                "invalid freshness_status",
+            ),
+            (
+                "coverage status",
+                lambda data: set_entry(data, "coverage_status", "bad"),
+                "invalid coverage_status",
+            ),
+            (
+                "drift status",
+                lambda data: set_entry(data, "drift_status", "bad"),
+                "invalid drift_status",
+            ),
+        ]
+        for name, mutate, message in cases:
+            with self.subTest(case=name):
+                self._assert_report_rejected("overview.json", vp.verify_overview, mutate, message)
+
+        clean = _read_json(self._golden_dir / "data" / "normalized" / "overview.json")
+        clean["warning_count"] = 0
+        clean["top_issue"] = None
+        with patch.object(vp, "load_json", return_value=clean):
+            vp.verify_overview()
+
+    def test_dataset_catalog_rejects_invalid_policy_and_contract_fields(self) -> None:
+        catalog = _read_json(self._golden_dir / "data" / "normalized" / "dataset_catalog.json")
+        first_index = 0
+        indicator_index = next(
+            i for i, entry in enumerate(catalog["datasets"]) if entry["dataset"] == "indicadores"
+        )
+
+        def set_path(data, path, value):
+            target = data
+            for key in path[:-1]:
+                target = target[key]
+            target[path[-1]] = value
+
+        first = ("datasets", first_index)
+        indicators = ("datasets", indicator_index)
+        cases = [
+            ("indicator codes", (*indicators, "indicator_codes"), [], "indicator_codes"),
+            (
+                "indicator delivery keys",
+                (*indicators, "indicator_delivery"),
+                {},
+                "indicator_delivery keys",
+            ),
+            ("outputs", (*first, "outputs"), {}, "missing outputs"),
+            ("join keys", (*first, "join_keys"), [], "missing join_keys"),
+            ("reuse status", (*first, "reuse_policy", "status"), "closed", "reuse_policy.status"),
+            ("license", (*first, "reuse_policy", "license"), "", "reuse_policy.license"),
+            ("reuse summary", (*first, "reuse_policy", "summary"), "", "reuse_policy.summary"),
+            (
+                "attribution type",
+                (*first, "reuse_policy", "attribution_required"),
+                "yes",
+                "attribution_required",
+            ),
+            (
+                "redistribution type",
+                (*first, "reuse_policy", "redistribution_ok"),
+                None,
+                "redistribution_ok",
+            ),
+            ("freshness status", (*first, "freshness", "status"), "bad", "freshness.status"),
+            ("coverage status", (*first, "coverage", "status"), "bad", "coverage.status"),
+            ("coverage summary", (*first, "coverage", "summary"), "", "coverage.summary"),
+            ("coverage expected type", (*first, "coverage", "expected"), 1, "coverage.expected"),
+            (
+                "coverage expected status",
+                (*first, "coverage", "status"),
+                "full",
+                "coverage.expected",
+                lambda data: set_path(data, (*first, "coverage", "expected"), True),
+            ),
+            ("drift status", (*first, "drift", "status"), "bad", "drift.status"),
+            ("drift summary", (*first, "drift", "summary"), "", "drift.summary"),
+            (
+                "freshness policy",
+                (*first, "freshness_policy", "max_age_hours"),
+                0,
+                "freshness_policy.max_age_hours",
+            ),
+            ("usage example", (*first, "usage_examples", "python"), "", "usage_examples.python"),
+            ("degradation status", (*first, "degradation", "status"), "bad", "degradation.status"),
+            ("degradation impact", (*first, "degradation", "impact"), "", "degradation.impact"),
+            ("validation status", (*first, "validation_status"), "error", "validation_status"),
+        ]
+        for case in cases:
+            name, path, value, message, *extra = case
+            with self.subTest(case=name):
+
+                def mutate(data, path=path, value=value, extra=extra):
+                    set_path(data, path, value)
+                    if extra:
+                        extra[0](data)
+
+                self._assert_report_rejected(
+                    "dataset_catalog.json", vp.verify_dataset_catalog, mutate, message
+                )
+
+    def test_hub_bundle_rejects_invalid_manifest_and_report_fields(self) -> None:
+        def set_entry(data, key, value):
+            data["datasets"][0][key] = value
+
+        def set_report(data, report_name, key, value):
+            data["reports"][report_name][key] = value
+
+        cases = [
+            (
+                "unparseable version",
+                lambda data: data.__setitem__("version", "v-next"),
+                "version is stale",
+            ),
+            ("dataset count", lambda data: data.__setitem__("dataset_count", -1), "dataset_count"),
+            (
+                "public count",
+                lambda data: data.__setitem__("public_dataset_count", None),
+                "public_dataset_count",
+            ),
+            (
+                "candidate count",
+                lambda data: data.__setitem__("candidate_dataset_count", None),
+                "candidate_dataset_count",
+            ),
+            (
+                "overall status",
+                lambda data: data.__setitem__("overall_status", "bad"),
+                "overall_status",
+            ),
+            (
+                "health warning count",
+                lambda data: data["health"].__setitem__("warning_count", None),
+                "health.warning_count",
+            ),
+            (
+                "unexpected public dataset",
+                lambda data: data["datasets"].append({"dataset": "not_registered"}),
+                "unexpected entries",
+            ),
+            (
+                "public dataset count mismatch",
+                lambda data: data.__setitem__(
+                    "public_dataset_count", data["public_dataset_count"] + 1
+                ),
+                "public_dataset_count",
+            ),
+            (
+                "unexpected candidate dataset",
+                lambda data: data["candidate_datasets"].append({"dataset": "not_registered"}),
+                "candidate_datasets has unexpected",
+            ),
+            (
+                "candidate count mismatch",
+                lambda data: data.__setitem__(
+                    "candidate_dataset_count", data["candidate_dataset_count"] + 1
+                ),
+                "candidate_dataset_count",
+            ),
+            (
+                "report shared type",
+                lambda data: set_report(data, "status_markdown", "shared_type", "other"),
+                "reports.status_markdown",
+            ),
+            (
+                "report format",
+                lambda data: set_report(data, "status_markdown", "format", "json"),
+                "reports.status_markdown",
+            ),
+            (
+                "report path",
+                lambda data: set_report(data, "status_markdown", "path", ""),
+                "reports.status_markdown.path",
+            ),
+            (
+                "missing dataset artifacts",
+                lambda data: set_entry(data, "artifacts", []),
+                "missing artifacts",
+            ),
+            (
+                "dataset severity",
+                lambda data: set_entry(data, "severity", "bad"),
+                "invalid severity",
+            ),
+            (
+                "dataset validation",
+                lambda data: set_entry(data, "validation_status", "error"),
+                "validation_status",
+            ),
+            (
+                "dataset reuse policy",
+                lambda data: set_entry(data, "reuse_policy", {"status": "closed"}),
+                "reuse_policy",
+            ),
+            (
+                "dataset publishability",
+                lambda data: set_entry(data, "publishability_status", "blocked"),
+                "publishability_status",
+            ),
+            (
+                "dataset degradation",
+                lambda data: data["datasets"][0]["degradation"].__setitem__("status", "bad"),
+                "degradation",
+            ),
+            (
+                "dataset coverage",
+                lambda data: data["datasets"][0]["coverage"].__setitem__("status", "bad"),
+                "coverage",
+            ),
+            (
+                "dataset drift",
+                lambda data: data["datasets"][0]["drift"].__setitem__("status", "bad"),
+                "drift",
+            ),
+            ("source detail", lambda data: set_entry(data, "source_detail", ""), "source_detail"),
+            (
+                "refresh time",
+                lambda data: set_entry(data, "refreshed_at_utc", ""),
+                "refreshed_at_utc",
+            ),
+            (
+                "package type",
+                lambda data: data["packages"][0].__setitem__("package_type", "tar"),
+                "packages metadata",
+            ),
+            (
+                "package checksum algorithm",
+                lambda data: data["packages"][0].__setitem__("checksum_algorithm", "md5"),
+                "checksum_algorithm",
+            ),
+            (
+                "package verification command",
+                lambda data: data["packages"][0].__setitem__("verification_command", "verify"),
+                "verification_command",
+            ),
+        ]
+        for name, mutate, message in cases:
+            with self.subTest(case=name):
+                self._assert_report_rejected(
+                    "hub_bundle.json", vp.verify_hub_bundle, mutate, message
+                )
+
+        bundle = _read_json(self._golden_dir / "data" / "normalized" / "hub_bundle.json")
+        bundle["health"]["warning_count"] = 0
+        bundle["top_issue"] = None
+        with patch.object(vp, "load_json", return_value=bundle):
+            vp.verify_hub_bundle()
 
 
 # ═══════════════════════════════════════════════════════════════════════════

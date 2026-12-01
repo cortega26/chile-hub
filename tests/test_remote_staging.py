@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from scripts import apply_remote_staging as remote_staging
 from scripts.apply_remote_staging import (
     REMOTE_STAGING_DATASETS,
     apply_remote_staging,
@@ -108,3 +109,51 @@ def test_preserves_an_existing_good_file_when_the_mirror_is_worse(tmp_path):
     apply_remote_staging(remote, staging)
 
     assert (staging / "pobreza_comunal.csv").read_text(encoding="utf-8") == "codigo_comuna\n01101\n"
+
+
+def test_rejects_unreadable_metadata_and_nonpositive_or_noninteger_counts(tmp_path):
+    remote, staging = tmp_path / "remote", tmp_path / "staging"
+    staging.mkdir()
+    _seed(remote, "pobreza_comunal")
+    metadata_path = remote / "data" / "staging" / "pobreza_comunal.metadata.json"
+
+    metadata_path.write_text("{", encoding="utf-8")
+    applied, skipped = apply_remote_staging(remote, staging)
+    assert applied == []
+    assert any("metadata ilegible" in reason for reason in skipped)
+
+    for invalid_count in (0, -1, "3"):
+        metadata = {"source_mode": "live", "record_count": invalid_count}
+        metadata_path.write_text(json.dumps(metadata), encoding="utf-8")
+        applied, skipped = apply_remote_staging(remote, staging)
+        assert applied == []
+        assert any("record_count inválido" in reason for reason in skipped)
+
+
+def test_accepts_monthly_mode_and_main_reports_empty_and_applied_mirrors(
+    tmp_path, monkeypatch, capsys
+):
+    remote, staging = tmp_path / "remote", tmp_path / "staging"
+    staging.mkdir()
+    _seed(remote, "pobreza_comunal", mode="monthly")
+
+    applied, skipped = apply_remote_staging(remote, staging)
+    assert applied == ["pobreza_comunal"]
+    assert all("pobreza_comunal" not in reason for reason in skipped)
+
+    monkeypatch.setattr(
+        remote_staging, "apply_remote_staging", lambda *_: ([], ["mirror unavailable"])
+    )
+    assert remote_staging.main([str(remote)]) == 0
+    output = capsys.readouterr().out
+    assert "SKIP mirror unavailable" in output
+    assert "se usa la extracción local" in output
+
+    assert remote_staging.main([str(remote), "--fail-if-empty"]) == 1
+    assert "AVISO" in capsys.readouterr().out
+
+    monkeypatch.setattr(
+        remote_staging, "apply_remote_staging", lambda *_: (["pobreza_comunal"], [])
+    )
+    assert remote_staging.main([str(remote)]) == 0
+    assert "ninguno" not in capsys.readouterr().out
