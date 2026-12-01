@@ -54,7 +54,7 @@ hub = ChileHub(data_dir="data/normalized")
 Fija la versión del software con pip:
 
 ```bash
-pip install chile-hub==1.57.6
+pip install chile-hub==1.58.0
 ```
 
 Actualiza la caché al snapshot de datos verificado más reciente:

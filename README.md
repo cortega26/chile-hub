@@ -140,7 +140,7 @@ chile-hub cache clear      # Liberar espacio
 > **Versionado:** Para entornos productivos, fija la versión exacta en `requirements.txt`
 > (revisa el badge de PyPI al inicio de este README para la versión más reciente):
 > ```
-> chile-hub==1.57.6
+> chile-hub==1.58.0
 > ```
 > Esta versión SemVer identifica el software. Los snapshots de datos tienen IDs `data-*`
 > independientes; `ChileHub(data_version="latest")` sigue el canal de datos. Cada

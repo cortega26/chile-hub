@@ -12,6 +12,32 @@ son la bitácora automática generada desde los Conventional Commits.
 
 <!-- version list -->
 
+## 1.58.0 - 2026-12-01
+
+### Mantenimiento
+
+- **ci**: Sync coverage badge from verified tests [skip ci]
+  ([`4841882`](https://github.com/cortega26/chile-hub/commit/4841882ac23b0e384b9cf15110fe40974a394bb4))
+
+### Agregado
+
+- **release**: Separate software and data snapshot versions
+  ([#275](https://github.com/cortega26/chile-hub/pull/275),
+  [`10beed5`](https://github.com/cortega26/chile-hub/commit/10beed5922f7c2207ee82ced5446f7ef0a522d37))
+
+### Tests
+
+- Raise combined coverage floor to 80%
+  ([`bf50be1`](https://github.com/cortega26/chile-hub/commit/bf50be1cfbaa5d60bbaea3f7287d80936d658306))
+
+- Raise coverage floor and harden DGAC validation
+  ([`7ff4b30`](https://github.com/cortega26/chile-hub/commit/7ff4b30153d89d0f7ea895e65e8be7a64e03fd1a))
+
+- **docs**: Assert independent data channel pin
+  ([#276](https://github.com/cortega26/chile-hub/pull/276),
+  [`0cad9dc`](https://github.com/cortega26/chile-hub/commit/0cad9dcfccd2399076fbda4cf4ad57bbd149c4cd))
+
+
 ## 1.57.6 - 2026-12-01
 
 ### Corregido
