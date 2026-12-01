@@ -15,6 +15,7 @@ Plan 023 · Ola B. Solo datos institucionales públicos; sin datos personales.
 
 import datetime
 import html
+import json
 import os
 import re
 import sys
@@ -22,6 +23,7 @@ import xml.etree.ElementTree as ET  # nosec B405 — solo anotaciones de tipo; e
 from pathlib import Path
 
 import polars as pl
+import requests
 from defusedxml.ElementTree import fromstring as _defused_fromstring
 
 UTC = datetime.UTC
@@ -290,6 +292,45 @@ class PartidosPoliticosExtractor(BaseExtractor):
         return write_staging_csv_atomic(df, STAGING_CSV_PATH, METADATA_PATH, metadata)
 
 
+def _load_published_snapshot() -> pl.DataFrame | None:
+    """Return the last published roster only when registry policy permits retention."""
+    data_dir = Path(DATA_DIR)
+    normalized_dir = data_dir / "normalized"
+    registry_path = data_dir / "source_registry.json"
+    catalog_path = normalized_dir / "dataset_catalog.json"
+    parquet_path = normalized_dir / "partidos_politicos.parquet"
+    if not all(path.is_file() for path in (registry_path, catalog_path, parquet_path)):
+        return None
+
+    try:
+        registry = json.loads(registry_path.read_text(encoding="utf-8"))
+        catalog = json.loads(catalog_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+
+    policy_allows_fallback = any(
+        entry.get("dataset") == "partidos_politicos"
+        and entry.get("fallback_policy") == "fallback_to_last_snapshot"
+        and entry.get("fallback_allowed") is True
+        for entry in registry
+    )
+    previous = next(
+        (
+            entry
+            for entry in catalog.get("datasets", [])
+            if entry.get("dataset") == "partidos_politicos"
+        ),
+        None,
+    )
+    if not policy_allows_fallback or not previous or not previous.get("refreshed_at_utc"):
+        return None
+
+    frame = pl.read_parquet(parquet_path)
+    if frame.height != previous.get("record_count"):
+        raise ValueError("El Parquet publicado de partidos no coincide con el catálogo previo")
+    return frame
+
+
 def process_partidos_politicos() -> str:
     """Ejecuta el extractor standalone (invocado desde el Makefile)."""
     ensure_staging_directories()
@@ -297,14 +338,31 @@ def process_partidos_politicos() -> str:
     raw_path = Path(RAW_DIR) / f"camara_partidos_{stamp}.xml"
 
     extractor = PartidosPoliticosExtractor()
-    raw = extractor.fetch()
-    with open(raw_path, "wb") as f:
-        if not isinstance(raw["xml"], bytes):
-            raise TypeError("xml debe ser bytes")
-        f.write(raw["xml"])
+    source_mode = "live"
+    source_detail = (
+        "WSComun.asmx/retornarPartidosPoliticos + servel.cl/partidos-politicos (estado legal)"
+    )
+    fallback_notes = []
+    try:
+        raw = extractor.fetch()
+    except (OSError, requests.RequestException) as exc:
+        df = _load_published_snapshot()
+        if df is None:
+            raise
+        source_mode = "fallback"
+        source_detail = "published_snapshot_recovery"
+        fallback_notes.append(
+            f"Fuente Cámara no disponible ({type(exc).__name__}); se conserva el último snapshot publicado."
+        )
+        print("Fuente Cámara no disponible; se conserva el último snapshot publicado.")
+    else:
+        with open(raw_path, "wb") as f:
+            if not isinstance(raw["xml"], bytes):
+                raise TypeError("xml debe ser bytes")
+            f.write(raw["xml"])
+        df = extractor.normalize(raw)
 
-    df = extractor.normalize(raw)
-    validation = extractor.validate(df, {"source_mode": "live"})
+    validation = extractor.validate(df, {"source_mode": source_mode})
     if validation["status"] == "error":
         raise SystemExit(f"Validación fallida: {validation['errors']}")
 
@@ -313,10 +371,8 @@ def process_partidos_politicos() -> str:
         "dataset": "partidos_politicos",
         "source_name": "Cámara de Diputadas y Diputados (datos abiertos) + SERVEL",
         "source_url": SOURCE_URL,
-        "source_mode": "live",
-        "source_detail": (
-            "WSComun.asmx/retornarPartidosPoliticos + servel.cl/partidos-politicos (estado legal)"
-        ),
+        "source_mode": source_mode,
+        "source_detail": source_detail,
         "refreshed_at_utc": datetime.datetime.now(UTC).isoformat(),
         "record_count": df.height,
         "fields": df.columns,
@@ -324,6 +380,7 @@ def process_partidos_politicos() -> str:
             "Roster de partidos de la Cámara (incluye vigentes e históricos).",
             f"estado_legal/fecha_constitucion vía SERVEL: {n_con_estado_legal}/{df.height} matcheados por nombre.",
             "ambito (nacional/regional) no provisto por ninguna fuente encontrada (nullable).",
+            *fallback_notes,
         ],
         "reuse_policy": REUSE_POLICY,
     }
