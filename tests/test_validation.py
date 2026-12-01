@@ -2515,6 +2515,196 @@ class DgacStableValidationTests(unittest.TestCase):
         self.assertIn("cobertura", " ".join(result["errors"]))
         self.assertTrue(result["expected_warnings"])
 
+    def test_complete_dgac_history_and_provenance_pass_validation(self):
+        from datetime import date, timedelta
+
+        from src.validation import validate_precipitaciones_dgac
+
+        days_per_station = 6000
+        dates = [
+            (date(2010, 1, 1) + timedelta(days=offset)).isoformat()
+            for offset in range(days_per_station)
+        ]
+        stations = [f"{station:06d}" for station in range(1, 21)]
+        df = pl.DataFrame(
+            {
+                "fecha": dates * len(stations),
+                "id_estacion": [station for station in stations for _ in dates],
+                "nombre_estacion": ["Estación"] * (days_per_station * len(stations)),
+                "latitud_dms": ["18 S"] * (days_per_station * len(stations)),
+                "altitud_m": [50.0] * (days_per_station * len(stations)),
+                "precipitacion_mm": [0.0] * (days_per_station * len(stations)),
+                "url_fuente": ["https://datos.gob.cl/x"] * (days_per_station * len(stations)),
+                "licencia_fuente": ["cc-by"] * (days_per_station * len(stations)),
+            }
+        )
+        metadata = {
+            "source_mode": "live",
+            "months": 143,
+            "source_files": ["monthly.csv"],
+            "quarantined_source_months": {"2017-01": "temperature file"},
+        }
+
+        result = validate_precipitaciones_dgac(df, metadata)
+
+        self.assertEqual(result["status"], "ok")
+        self.assertEqual(result["record_count"], 120_000)
+        self.assertEqual(result["errors"], [])
+        self.assertEqual(result["warnings"], result["expected_warnings"])
+
+    def test_dgac_validation_rejects_invalid_fields_and_missing_provenance(self):
+        from src.validation import validate_precipitaciones_dgac
+
+        df = pl.DataFrame(
+            {
+                "fecha": ["not-a-date", "2026-01-02"],
+                "id_estacion": ["12x", None],
+                "nombre_estacion": ["A", "B"],
+                "latitud_dms": ["18 S", "18 S"],
+                "altitud_m": [None, 50.0],
+                "precipitacion_mm": [-1.0, 0.0],
+                "url_fuente": [None, "https://datos.gob.cl/x"],
+                "licencia_fuente": ["cc-nc", "cc-by"],
+            }
+        )
+        metadata = {
+            "source_mode": "fallback",
+            "months": 1,
+            "source_files": [],
+            "quarantined_source_months": {},
+        }
+
+        result = validate_precipitaciones_dgac(df, metadata)
+        errors = " ".join(result["errors"])
+
+        self.assertEqual(result["status"], "error")
+        for expected in (
+            "código de estación inválido",
+            "precipitación negativa",
+            "altitud desconocida",
+            "licencias no redistribuibles",
+            "fuente original ausente",
+            "fecha no ISO",
+            "cobertura histórica",
+            "menos de 20 estaciones",
+            "fuente DGAC no verificada",
+            "histórico mensual no validado",
+            "faltan hashes y proveniencia",
+            "no se documentó el archivo mal clasificado",
+        ):
+            self.assertIn(expected, errors)
+
+    def test_dgac_validator_reports_missing_schema_and_empty_input(self):
+        from src.validation import validate_precipitaciones_dgac
+
+        missing_schema = validate_precipitaciones_dgac(pl.DataFrame(schema={"fecha": pl.String}))
+        empty = validate_precipitaciones_dgac(
+            pl.DataFrame(
+                schema={
+                    "fecha": pl.String,
+                    "id_estacion": pl.String,
+                    "nombre_estacion": pl.String,
+                    "latitud_dms": pl.String,
+                    "altitud_m": pl.Float64,
+                    "precipitacion_mm": pl.Float64,
+                    "url_fuente": pl.String,
+                    "licencia_fuente": pl.String,
+                }
+            )
+        )
+
+        self.assertEqual(missing_schema["status"], "error")
+        self.assertIn("missing required columns", missing_schema["errors"][0])
+        self.assertNotIn("dataset DGAC vacío", missing_schema["errors"])
+        self.assertEqual(empty["status"], "error")
+        self.assertEqual(empty["errors"], ["dataset DGAC vacío"])
+
+
+class CalidadAireValidationCoverageTests(unittest.TestCase):
+    def test_validator_rejects_missing_schema_and_empty_observations(self):
+        from src.validation import validate_calidad_aire
+
+        missing = validate_calidad_aire(pl.DataFrame(schema={"fecha": pl.String}))
+        empty = validate_calidad_aire(
+            pl.DataFrame(
+                schema={
+                    "fecha": pl.String,
+                    "id_estacion": pl.String,
+                    "nombre_estacion": pl.String,
+                    "codigo_region": pl.String,
+                    "codigo_comuna": pl.String,
+                    "nombre_comuna": pl.String,
+                    "codigo_contaminante": pl.String,
+                    "nombre_contaminante": pl.String,
+                    "unidad": pl.String,
+                    "valor_promedio_diario": pl.Float64,
+                    "valor_max_horario": pl.Float64,
+                    "horas_validas": pl.Int64,
+                    "estado_dato": pl.String,
+                    "fuente": pl.String,
+                    "url_fuente": pl.String,
+                    "fecha_fuente": pl.String,
+                }
+            )
+        )
+
+        self.assertTrue(any("missing required columns" in error for error in missing["errors"]))
+        self.assertEqual(empty["errors"], ["calidad_aire dataset is empty"])
+
+    def test_validator_rejects_invalid_observation_and_accepts_clean_observation(self):
+        from src.validation import validate_calidad_aire
+
+        valid_row = {
+            "fecha": "2026-11-30",
+            "id_estacion": "13101001",
+            "nombre_estacion": "Parque",
+            "codigo_region": "13",
+            "codigo_comuna": "13101",
+            "nombre_comuna": "Santiago",
+            "codigo_contaminante": "mp25",
+            "nombre_contaminante": "MP2.5",
+            "unidad": "ug/m3",
+            "valor_promedio_diario": 10.0,
+            "valor_max_horario": 15.0,
+            "horas_validas": 24,
+            "estado_dato": "definitivo",
+            "fuente": "SINCA",
+            "url_fuente": "https://sinca.mma.gob.cl/",
+            "fecha_fuente": "2026-11-30",
+        }
+        good = pl.DataFrame([valid_row])
+        clean_result = validate_calidad_aire(good, {"source_mode": "live"}, ["13101", "13102"])
+        self.assertEqual(clean_result["status"], "ok", clean_result["errors"])
+        self.assertEqual(len(clean_result["expected_warnings"]), 1)
+        self.assertTrue(any("solo 1 estaciones" in warning for warning in clean_result["warnings"]))
+
+        bad = good.with_columns(
+            pl.lit("bad").alias("fecha"),
+            pl.lit("1").alias("codigo_region"),
+            pl.lit("bad").alias("codigo_comuna"),
+            pl.lit("unknown").alias("codigo_contaminante"),
+            pl.lit("unknown").alias("estado_dato"),
+            pl.lit(None, dtype=pl.Float64).alias("valor_promedio_diario"),
+            pl.lit(-1.0).alias("valor_max_horario"),
+            pl.lit(0).alias("horas_validas"),
+        )
+        bad_result = validate_calidad_aire(bad, {"source_mode": "fallback"}, ["13101", "13102"])
+        errors = " ".join(bad_result["errors"])
+        self.assertEqual(bad_result["status"], "error")
+        for expected in (
+            "invalid length (expected 2)",
+            "invalid length (expected 5)",
+            "unexpected codigo_contaminante",
+            "unexpected estado_dato",
+            "null valor_promedio_diario",
+            "negative valor_max_horario",
+            "horas_validas < 1",
+            "non-ISO fecha",
+            "references unknown communes",
+        ):
+            self.assertIn(expected, errors)
+        self.assertTrue(any("fallback" in warning for warning in bad_result["warnings"]))
+
 
 if __name__ == "__main__":
     unittest.main()

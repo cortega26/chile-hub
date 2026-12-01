@@ -1466,6 +1466,49 @@ class ValidatorTests(unittest.TestCase):
         self.assertEqual(result["status"], "ok")
         self.assertTrue(any("partial" in warning for warning in result["warnings"]))
 
+    def test_validate_siedu_reports_duplicate_invalid_unknown_and_null_values(self):
+        from src.validation import validate_indicadores_urbanos_siedu
+
+        df = pl.DataFrame(
+            {
+                "anio": [2024, 2024],
+                "codigo_comuna": ["bad", "bad"],
+                "codigo_indicador": ["siedu_test", "siedu_test"],
+                "nombre_indicador": ["Test", "Test"],
+                "categoria": ["Movilidad", "Movilidad"],
+                "valor": [None, None],
+                "unidad": ["indice", "indice"],
+                "fuente_original": ["SIEDU", "SIEDU"],
+                "cobertura_tipo": ["urbana", "urbana"],
+            }
+        )
+
+        result = validate_indicadores_urbanos_siedu(
+            df,
+            {"coverage": {"status": "partial_expected"}, "source_mode": "fallback"},
+            ["13101"],
+        )
+
+        self.assertEqual(result["status"], "error")
+        for expected in (
+            "must be unique",
+            "invalid codigo_comuna",
+            "unknown communes",
+            "all-null values",
+        ):
+            self.assertTrue(any(expected in error for error in result["errors"]))
+        self.assertEqual(len(result["expected_warnings"]), 1)
+        self.assertEqual(len(result["warnings"]), 2)
+
+    def test_validate_siedu_reports_missing_columns_on_empty_input(self):
+        from src.validation import validate_indicadores_urbanos_siedu
+
+        result = validate_indicadores_urbanos_siedu(pl.DataFrame(schema={"anio": pl.Int64}), None)
+
+        self.assertEqual(result["status"], "error")
+        self.assertTrue(any("missing columns" in error for error in result["errors"]))
+        self.assertTrue(any("dataset is empty" in error for error in result["errors"]))
+
     def test_validate_perfil_territorial_comunal_requires_all_communes(self):
         df = pl.DataFrame({"codigo_comuna": ["13101"]})
         result = validate_perfil_territorial_comunal(df, {"notes": []}, ["13101"])
@@ -1827,6 +1870,33 @@ class PerfilEnrichmentTests(unittest.TestCase):
         bad_result = validate_perfil_territorial_comunal(bad, {"notes": []}, None)
         self.assertEqual(bad_result["status"], "error")
         self.assertTrue(any("tasa_pobreza_ingresos_ultimo_anio" in e for e in bad_result["errors"]))
+
+    def test_perfil_validator_reports_duplicate_unknown_and_metric_notes(self):
+        df = pl.DataFrame(
+            {
+                "codigo_comuna": ["bad", "bad"],
+                "tasa_pobreza_ingresos_ultimo_anio": [-1.0, 12.0],
+                "tasa_pobreza_multidimensional_ultimo_anio": [10.0, 101.0],
+            }
+        )
+
+        result = validate_perfil_territorial_comunal(
+            df,
+            {"notes": ["metric_unavailable: no published value", "reviewed"]},
+            ["13101"],
+        )
+
+        self.assertEqual(result["status"], "error")
+        for expected in (
+            "expected 346 communes",
+            "must be unique",
+            "invalid codigo_comuna",
+            "unknown communes",
+            "tasa_pobreza_ingresos_ultimo_anio out of 0-100 range",
+            "tasa_pobreza_multidimensional_ultimo_anio out of 0-100 range",
+        ):
+            self.assertTrue(any(expected in error for error in result["errors"]))
+        self.assertEqual(result["warnings"], ["metric_unavailable: no published value"])
 
 
 class IndicatorFallbackTests(unittest.TestCase):

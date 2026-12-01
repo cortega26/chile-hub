@@ -2318,6 +2318,91 @@ class ElectoralExtractorTests(unittest.TestCase):
             self.assertIn("nombre_comuna", df.columns)
             self.assertGreaterEqual(df.height, 1)
 
+    def test_build_electoral_df_maps_every_region_and_district_split(self):
+        rows = [
+            ("15", "15001", "arica", "1", "1"),
+            ("01", "01101", "iquique", "2", "2"),
+            ("02", "02101", "antofagasta", "3", "3"),
+            ("03", "03101", "copiapo", "4", "4"),
+            ("04", "04101", "laserena", "5", "5"),
+            ("16", "16101", "chillan", "19", "16"),
+            ("14", "14101", "valdivia", "24", "12"),
+            ("11", "11101", "coyhaique", "27", "14"),
+            ("12", "12101", "puntaarenas", "28", "15"),
+            ("05", "05101", "valparaiso", "7", "6"),
+            ("05", "05102", "quillota", "6", "6"),
+            ("06", "06101", "san fernando", "16", "8"),
+            ("06", "06102", "rancagua", "15", "8"),
+            ("07", "07101", "linares", "18", "9"),
+            ("07", "07102", "talca", "17", "9"),
+            ("08", "08101", "arauco", "21", "10"),
+            ("08", "08102", "concepcion", "20", "10"),
+            ("09", "09101", "angol", "22", "11"),
+            ("09", "09102", "temuco", "23", "11"),
+            ("10", "10101", "osorno", "25", "13"),
+            ("10", "10102", "puertomontt", "26", "13"),
+            ("13", "13101", "colina", "8", "7"),
+            ("13", "13102", "renca", "9", "7"),
+            ("13", "13103", "nunoa", "10", "7"),
+            ("13", "13104", "las condes", "11", "7"),
+            ("13", "13105", "puente alto", "12", "7"),
+            ("13", "13106", "san miguel", "13", "7"),
+            ("13", "13107", "melipilla", "14", "7"),
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            staging = Path(tmp)
+            csv_rows = "".join(
+                f"{region},{code},Comuna {code},{name}\n"
+                for region, code, name, _district, _circ in rows
+            )
+            (staging / "comunas.csv").write_text(
+                "codigo_region,codigo_comuna,nombre_comuna,nombre_comuna_clean\n" + csv_rows,
+                encoding="utf-8",
+            )
+            with patch.object(electoral_extractor, "STAGING_DIR", str(staging)):
+                df = electoral_extractor.build_electoral_df()
+
+        actual = {
+            row["codigo_comuna"]: (
+                row["distrito_electoral"],
+                row["circunscripcion_senatorial"],
+            )
+            for row in df.iter_rows(named=True)
+        }
+        expected = {code: (district, circ) for _region, code, _name, district, circ in rows}
+        self.assertEqual(actual, expected)
+
+    def test_build_electoral_df_rejects_unmapped_comunas_and_circunscripciones(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            staging = Path(tmp)
+            csv_path = staging / "comunas.csv"
+            csv_path.write_text(
+                "codigo_region,codigo_comuna,nombre_comuna,nombre_comuna_clean\n"
+                "13,13999,Unknown,unknown\n",
+                encoding="utf-8",
+            )
+            with patch.object(electoral_extractor, "STAGING_DIR", str(staging)):
+                with self.assertRaisesRegex(ValueError, "sin distrito electoral"):
+                    electoral_extractor.build_electoral_df()
+
+            csv_path.write_text(
+                "codigo_region,codigo_comuna,nombre_comuna,nombre_comuna_clean\n"
+                "01,01101,Iquique,iquique\n",
+                encoding="utf-8",
+            )
+            circunscripciones = dict(electoral_extractor.REGION_TO_CIRCUNSCRIPCION)
+            circunscripciones.pop("01")
+            with (
+                patch.object(electoral_extractor, "STAGING_DIR", str(staging)),
+                patch.dict(
+                    electoral_extractor.REGION_TO_CIRCUNSCRIPCION,
+                    circunscripciones,
+                    clear=True,
+                ),
+            ):
+                with self.assertRaisesRegex(ValueError, "sin circunscripcion senatorial"):
+                    electoral_extractor.build_electoral_df()
+
     def test_electoral_extractor_dry_run(self):
         """ElectoralExtractor.run(dry_run=True) retorna validación sin escribir."""
         with tempfile.TemporaryDirectory() as tmp:

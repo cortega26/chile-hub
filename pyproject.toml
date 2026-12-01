@@ -253,7 +253,8 @@ omit = [
 [tool.coverage.report]
 show_missing = true
 skip_covered = true
-fail_under = 80
+# Keep a two-point buffer above the previous baseline to catch test coverage regressions.
+fail_under = 82
 exclude_also = [
     "def __repr__",
     'if __name__ == "__main__":',

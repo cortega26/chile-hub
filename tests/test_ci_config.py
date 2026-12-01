@@ -2681,6 +2681,131 @@ class DgacPublicationGateTests(unittest.TestCase):
 class CommittedSnapshotVerificationTests(unittest.TestCase):
     """Rechaza archivos alterados; nunca certifica un release por accidente."""
 
+    def test_manifest_guard_rejects_bad_paths_duplicates_missing_and_stale_hashes(self):
+        import hashlib
+
+        from scripts import verify_committed_snapshot as snapshot
+
+        def write_manifest(root, artifacts, artifact_count=None):
+            path = root / snapshot.MANIFEST
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(
+                json.dumps(
+                    {
+                        "artifact_count": len(artifacts)
+                        if artifact_count is None
+                        else artifact_count,
+                        "artifacts": artifacts,
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+        invalid_manifests = [
+            ("inconsistent count", [], 1, "artifact_count"),
+            ("non-string path", [{"path": None}], None, "Ruta fuera"),
+            ("outside normalized", [{"path": "data/staging/input.csv"}], None, "Ruta fuera"),
+            ("parent traversal", [{"path": "data/normalized/../secret.json"}], None, "Ruta fuera"),
+        ]
+        for name, artifacts, count, message in invalid_manifests:
+            with self.subTest(case=name), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                write_manifest(root, artifacts, count)
+                with self.assertRaisesRegex(ValueError, message):
+                    snapshot.verify_manifest_artifacts(root)
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "data/normalized").mkdir(parents=True)
+            payload = b"published"
+            (root / "data/normalized/item.json").write_bytes(payload)
+            valid = {
+                "path": "data/normalized/item.json",
+                "size_bytes": len(payload),
+                "sha256": hashlib.sha256(payload).hexdigest(),
+            }
+            duplicate = [dict(valid), dict(valid)]
+            write_manifest(root, duplicate)
+            with self.assertRaisesRegex(ValueError, "duplicado"):
+                snapshot.verify_manifest_artifacts(root)
+
+            for name, artifact, expected in (
+                ("missing file", {"path": "data/normalized/missing.json"}, "Falta archivo"),
+                ("empty file", {"path": "data/normalized/empty.json"}, "Falta archivo"),
+                ("wrong size", {**valid, "size_bytes": 1}, "Tamaño de artefacto"),
+                ("wrong hash", {**valid, "sha256": "0" * 64}, "SHA-256 de artefacto"),
+            ):
+                with self.subTest(case=name):
+                    if name == "empty file":
+                        (root / "data/normalized/empty.json").write_bytes(b"")
+                    write_manifest(root, [artifact])
+                    with self.assertRaisesRegex(ValueError, expected):
+                        snapshot.verify_manifest_artifacts(root)
+
+            cyclic = root / "data/normalized/hub_bundle.json"
+            cyclic.write_text("{}", encoding="utf-8")
+            write_manifest(root, [{"path": "data/normalized/hub_bundle.json"}])
+            self.assertEqual(
+                snapshot.verify_manifest_artifacts(root)["manifest_artifacts_verified"], 0
+            )
+
+    def test_snapshot_guard_rejects_dgac_provenance_and_coverage_failures(self):
+        import hashlib
+
+        from scripts import verify_committed_snapshot as snapshot
+
+        def seed(root, updates=None):
+            staging = root / "data/staging"
+            normalized = root / "data/normalized"
+            staging.mkdir(parents=True)
+            normalized.mkdir(parents=True)
+            csv_path = staging / snapshot.DGAC_CSV.name
+            csv_path.write_bytes(b"official data")
+            metadata = {
+                "sha256": hashlib.sha256(csv_path.read_bytes()).hexdigest(),
+                "months": 143,
+                "record_count": 120_000,
+                "station_count": 20,
+                "source_mode": "live",
+            }
+            metadata.update(updates or {})
+            (staging / snapshot.DGAC_META.name).write_text(json.dumps(metadata), encoding="utf-8")
+            (normalized / snapshot.MANIFEST.name).write_text(
+                json.dumps({"artifact_count": 0, "artifacts": []}),
+                encoding="utf-8",
+            )
+            (root / "data/source_registry.json").write_text("[]", encoding="utf-8")
+
+        failures = (
+            ({"sha256": "0" * 64}, "SHA-256 de origen"),
+            ({"months": 142}, "Cobertura histórica"),
+            ({"record_count": 119_999}, "Cobertura histórica"),
+            ({"station_count": 19}, "Cobertura histórica"),
+            ({"source_mode": "fallback"}, "fuente oficial verificada"),
+        )
+        for updates, message in failures:
+            with self.subTest(updates=updates), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                seed(root, updates)
+                with self.assertRaisesRegex(ValueError, message):
+                    snapshot.verify_snapshot(root)
+
+    def test_snapshot_cli_prints_notice_only_for_unpublished_stable_layers(self):
+        from scripts import verify_committed_snapshot as snapshot
+
+        for pending, expects_notice in (([], False), (["new_layer"], True)):
+            output = io.StringIO()
+            with (
+                patch.object(
+                    snapshot,
+                    "verify_snapshot",
+                    return_value={"stable_layers_awaiting_canonical_publication": pending},
+                ),
+                contextlib.redirect_stdout(output),
+            ):
+                snapshot.main()
+            self.assertEqual("NOTICE:" in output.getvalue(), expects_notice)
+
     def test_snapshot_integrity_without_staging_of_other_sources(self):
         import hashlib
 

@@ -479,5 +479,237 @@ class DgacResearchTests(unittest.TestCase):
             self.assertTrue((out_dir / "precipitaciones_dgac.parquet").is_file())
 
 
+class DgacResearchFailurePathTests(unittest.TestCase):
+    def test_request_retries_then_succeeds_and_stops_after_final_failure(self):
+        with (
+            patch.object(
+                dgac.urllib.request,
+                "urlopen",
+                side_effect=[OSError("temporary"), io.BytesIO(b"ok")],
+            ) as urlopen,
+            patch.object(dgac.time, "sleep") as sleep,
+        ):
+            self.assertEqual(dgac._request("https://datos.gob.cl/x", retries=2), b"ok")
+        self.assertEqual(urlopen.call_count, 2)
+        sleep.assert_called_once_with(1)
+
+        with (
+            patch.object(dgac.urllib.request, "urlopen", side_effect=OSError("offline")),
+            patch.object(dgac.time, "sleep") as sleep,
+            self.assertRaisesRegex(dgac.SourceError, "No se pudo descargar"),
+        ):
+            dgac._request("https://datos.gob.cl/x", retries=2)
+        sleep.assert_called_once_with(1)
+
+    def test_package_and_month_resource_contracts_fail_closed(self):
+        for payload in (
+            {"success": False, "result": {}},
+            {"success": True, "result": []},
+        ):
+            with (
+                patch.object(dgac, "_request", return_value=json.dumps(payload).encode()),
+                self.assertRaisesRegex(dgac.SourceError, "no devolvió el paquete"),
+            ):
+                dgac._package("test package")
+
+        with patch.object(
+            dgac, "_request", return_value=b'{"success":true,"result":{"name":"ok"}}'
+        ):
+            self.assertEqual(dgac._package("test package"), {"name": "ok"})
+
+        self.assertIsNone(dgac._resource_month({"url": "https://datos.gob.cl/x/other.csv"}, 2025))
+        self.assertIsNone(
+            dgac._resource_month({"url": "https://datos.gob.cl/x/precipitacion_132025.csv"}, 2025)
+        )
+        resources = {
+            "resources": [
+                {
+                    "format": "PDF",
+                    "url": "https://datos.gob.cl/precipitacion_072025.csv",
+                },
+                {"format": "csv", "url": "https://datos.gob.cl/other.csv"},
+                {
+                    "format": "csv",
+                    "url": "https://datos.gob.cl/precipitacion_082025.csv",
+                },
+                {
+                    "format": "csv",
+                    "url": "https://datos.gob.cl/precipitacion_072025.csv",
+                },
+            ]
+        }
+        selected = dgac.resources_for_package(resources, 2025, range(7, 8))
+        self.assertEqual(len(selected), 1)
+        self.assertEqual(selected[0]["month"], "7")
+
+    def test_numeric_parser_handles_missing_localized_invalid_and_nonfinite_values(self):
+        self.assertAlmostEqual(dgac._number(" 1,25 "), 1.25)
+        self.assertIsNone(dgac._number(" S/I ", nullable=True))
+        with self.assertRaisesRegex(dgac.SourceError, "obligatorio vacío"):
+            dgac._number("S/I")
+        with self.assertRaisesRegex(dgac.SourceError, "numérico desconocido"):
+            dgac._number("not numeric")
+        with self.assertRaisesRegex(dgac.SourceError, "no finito"):
+            dgac._number("NaN")
+
+    def test_csv_parser_rejects_malformed_rows_and_uses_cp1252_fallback(self):
+        row_cases = (
+            ("180005;Arica;18 S;50;2025;07;01\n", "esperaba 8 columnas"),
+            (
+                "180005;Arica;18 S;50;2025;07;01;1.0\nbad;Arica;18 S;50;2025;07;02;1.0\n",
+                "código estación inválido",
+            ),
+            ("180005;;18 S;50;2025;07;01;1.0\n", "estación o latitud ausente"),
+            ("180005;Arica;18 S;50;2025;13;01;1.0\n", "fecha inválida"),
+            ("180005;Arica;18 S;50;2025;08;01;1.0\n", "fuera del período"),
+            ("180005;Arica;18 S;S/I;2025;07;01;1.0\n", "obligatorio vacío"),
+            ("180005;Arica;18 S;50;2025;07;01;rain\n", "numérico desconocido"),
+        )
+        for payload, expected in row_cases:
+            with (
+                self.subTest(expected=expected),
+                self.assertRaisesRegex(dgac.SourceError, expected),
+            ):
+                dgac.parse_csv(
+                    payload.encode(),
+                    year=2025,
+                    month=7,
+                    url="https://datos.gob.cl/x",
+                    license_id="cc-by",
+                )
+
+        with self.assertRaisesRegex(dgac.SourceError, "Separador CSV no detectable"):
+            dgac.parse_csv(
+                b"no delimiters here\n",
+                year=2025,
+                month=7,
+                url="https://datos.gob.cl/x",
+                license_id="cc-by",
+            )
+        with self.assertRaisesRegex(dgac.SourceError, "solo 0 filas"):
+            dgac.parse_csv(
+                b";;;;;;;\n",
+                year=2025,
+                month=7,
+                url="https://datos.gob.cl/x",
+                license_id="cc-by",
+            )
+
+        legacy = ("180005;Estación;18 S;50;2025;07;01;0\n" * 100).encode("cp1252")
+        rows = dgac.parse_csv(
+            legacy,
+            year=2025,
+            month=7,
+            url="https://datos.gob.cl/x",
+            license_id="cc-by",
+        )
+        self.assertEqual(len(rows), 100)
+        self.assertEqual(rows[0]["nombre_estacion"], "Estación")
+
+    def test_harvest_skips_quarantine_and_records_identical_duplicate_resources(self):
+        resources = [
+            {"month": str(month), "url": f"https://datos.gob.cl/{month}.csv"}
+            for month in range(1, 7)
+        ]
+        resources.append({"month": "2", "url": "https://datos.gob.cl/2-duplicate.csv"})
+
+        def request(url, *, retries=3):
+            month = int(url.rsplit("/", 1)[-1].split("-", 1)[0].removesuffix(".csv"))
+            return sample_csv(2017, month)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp) / "observations.csv"
+            with (
+                patch.object(dgac, "PACKAGES", {(2017, 1): "test-package"}),
+                patch.object(dgac, "_package", return_value={"license_id": "cc-by"}),
+                patch.object(dgac, "resources_for_package", return_value=resources),
+                patch.object(dgac, "_request", side_effect=request) as fetch,
+            ):
+                metadata = dgac.harvest(output, start_year=2017, end_year=2017)
+
+            self.assertEqual(metadata["months"], 5)
+            self.assertIn("2017-01", metadata["quarantined_source_months"])
+            self.assertEqual(len(metadata["duplicate_resources"]), 1)
+            self.assertEqual(fetch.call_count, 6)
+            self.assertTrue(output.is_file())
+            self.assertTrue(output.with_suffix(".metadata.json").is_file())
+
+    def test_harvest_rejects_restricted_licenses_and_aggregate_invalid_sources(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp) / "observations.csv"
+            with (
+                patch.object(dgac, "PACKAGES", {(2025, 1): "restricted"}),
+                patch.object(dgac, "_package", return_value={"license_id": "cc-nc"}),
+                self.assertRaisesRegex(dgac.SourceError, "Licencia no redistribuible"),
+            ):
+                dgac.harvest(output, start_year=2025, end_year=2025)
+            self.assertFalse(output.exists())
+
+    def test_harvest_rejects_duplicate_observations_and_incomplete_month_count(self):
+        resources = [
+            {"month": str(month), "url": f"https://datos.gob.cl/{month}.csv"}
+            for month in range(1, 7)
+        ]
+        duplicate = {
+            "fecha": "2025-01-01",
+            "id_estacion": "180005",
+            "nombre_estacion": "Arica",
+            "latitud_dms": "18 S",
+            "altitud_m": "50.0",
+            "precipitacion_mm": "1.0",
+            "url_fuente": "https://datos.gob.cl/x",
+            "licencia_fuente": "cc-by",
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp) / "observations.csv"
+            with (
+                patch.object(dgac, "PACKAGES", {(2025, 1): "test-package"}),
+                patch.object(dgac, "_package", return_value={"license_id": "cc-by"}),
+                patch.object(dgac, "resources_for_package", return_value=resources),
+                patch.object(dgac, "_request", return_value=b"csv"),
+                patch.object(dgac, "parse_csv", return_value=[duplicate]),
+                self.assertRaisesRegex(dgac.SourceError, "Duplicado estación-fecha"),
+            ):
+                dgac.harvest(output, start_year=2025, end_year=2025)
+            self.assertFalse(output.exists())
+
+            incomplete_resources = resources[:-1]
+
+            def request(url, *, retries=3):
+                month = int(url.rsplit("/", 1)[-1].removesuffix(".csv"))
+                return sample_csv(2025, month)
+
+            with (
+                patch.object(dgac, "PACKAGES", {(2025, 1): "test-package"}),
+                patch.object(dgac, "_package", return_value={"license_id": "cc-by"}),
+                patch.object(dgac, "resources_for_package", return_value=incomplete_resources),
+                patch.object(dgac, "_request", side_effect=request),
+                self.assertRaisesRegex(dgac.SourceError, "Esperaba 6 meses; encontré 5"),
+            ):
+                dgac.harvest(output, start_year=2025, end_year=2025)
+            self.assertFalse(output.exists())
+
+            resources = [
+                {"month": str(month), "url": f"https://datos.gob.cl/{month}.csv"}
+                for month in range(1, 7)
+            ]
+
+            def request(url, *, retries=3):
+                month = int(url.rsplit("/", 1)[-1].removesuffix(".csv"))
+                if month == 1:
+                    raise dgac.SourceError("source temporarily unavailable")
+                return sample_csv(2025, month)
+
+            with (
+                patch.object(dgac, "PACKAGES", {(2025, 1): "available"}),
+                patch.object(dgac, "_package", return_value={"license_id": "cc-by"}),
+                patch.object(dgac, "resources_for_package", return_value=resources),
+                patch.object(dgac, "_request", side_effect=request),
+                self.assertRaisesRegex(dgac.SourceError, "archivos mensuales no normalizables"),
+            ):
+                dgac.harvest(output, start_year=2025, end_year=2025)
+            self.assertFalse(output.exists())
+
+
 if __name__ == "__main__":
     unittest.main()

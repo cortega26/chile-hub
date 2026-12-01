@@ -52,7 +52,7 @@ def validate_precipitaciones_dgac(
             dates = df.select(pl.col("fecha").str.to_date("%Y-%m-%d", strict=True))
             if dates.height != df.height:
                 errors.append("fecha no interpretable")
-        except (pl.exceptions.ComputeError, ValueError):
+        except (pl.exceptions.ComputeError, pl.exceptions.InvalidOperationError, ValueError):
             errors.append("fecha no ISO")
         if df.height < 120_000:
             errors.append("cobertura histórica por debajo de 120.000 observaciones")
