@@ -4272,6 +4272,126 @@ class PartidosPoliticosExtractorTests(unittest.TestCase):
         self.assertEqual(lookup["partido democrata cristiano"], ("constituido", "1988-05-02"))
         self.assertEqual(lookup["partido cristiano"], ("en_formacion", None))
 
+    def test_process_uses_published_snapshot_when_allowed_live_source_fails(self):
+        import json
+
+        from requests import HTTPError
+
+        from src.builders.publication_gate import evaluate_holds
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            data_dir = Path(tmpdir)
+            normalized = data_dir / "normalized"
+            staging = data_dir / "staging"
+            raw = data_dir / "raw"
+            normalized.mkdir()
+            staging.mkdir()
+            raw.mkdir()
+            ids = [
+                f"party-{index}"
+                for index in range(partidos_politicos_extractor.MIN_EXPECTED_PARTIES)
+            ]
+            frame = pl.DataFrame(
+                {
+                    "id_partido": ids,
+                    "nombre": [f"Partido {index}" for index in range(len(ids))],
+                    "sigla": [f"P{index}" for index in range(len(ids))],
+                    "estado_legal": [None] * len(ids),
+                    "fecha_constitucion": [None] * len(ids),
+                    "ambito": [None] * len(ids),
+                    "fuente": ["Cámara"] * len(ids),
+                    "url_fuente": [partidos_politicos_extractor.SOURCE_URL] * len(ids),
+                    "fecha_consulta": ["2026-11-08"] * len(ids),
+                }
+            )
+            frame.write_parquet(normalized / "partidos_politicos.parquet")
+            (data_dir / "source_registry.json").write_text(
+                json.dumps(
+                    [
+                        {
+                            "dataset": "partidos_politicos",
+                            "publication_track": "stable_publishable",
+                            "public_bundle_eligible": True,
+                            "fallback_policy": "fallback_to_last_snapshot",
+                            "fallback_allowed": True,
+                        }
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            (normalized / "dataset_catalog.json").write_text(
+                json.dumps(
+                    {
+                        "datasets": [
+                            {
+                                "dataset": "partidos_politicos",
+                                "record_count": len(ids),
+                                "refreshed_at_utc": "2026-11-08T16:29:23+00:00",
+                            }
+                        ]
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            with (
+                patch.object(partidos_politicos_extractor, "DATA_DIR", tmpdir),
+                patch.object(partidos_politicos_extractor, "RAW_DIR", str(raw)),
+                patch.object(partidos_politicos_extractor, "STAGING_DIR", str(staging)),
+                patch.object(
+                    partidos_politicos_extractor,
+                    "STAGING_CSV_PATH",
+                    str(staging / "partidos_politicos.csv"),
+                ),
+                patch.object(
+                    partidos_politicos_extractor,
+                    "METADATA_PATH",
+                    str(staging / "partidos_politicos.metadata.json"),
+                ),
+                patch.object(partidos_politicos_extractor, "ensure_staging_directories"),
+                patch.object(
+                    partidos_politicos_extractor.PartidosPoliticosExtractor,
+                    "fetch",
+                    side_effect=HTTPError("503 Service Unavailable"),
+                ),
+            ):
+                partidos_politicos_extractor.process_partidos_politicos()
+
+            metadata = json.loads((staging / "partidos_politicos.metadata.json").read_text())
+            staged = pl.read_csv(staging / "partidos_politicos.csv")
+            holds = evaluate_holds(
+                {"partidos_politicos": metadata},
+                json.loads((data_dir / "source_registry.json").read_text()),
+                str(normalized),
+            )
+
+        self.assertEqual(metadata["source_mode"], "fallback")
+        self.assertEqual(metadata["source_detail"], "published_snapshot_recovery")
+        self.assertEqual(metadata["record_count"], len(ids))
+        self.assertEqual(staged["id_partido"].to_list(), ids)
+        self.assertIn("partidos_politicos", holds)
+        self.assertFalse(holds["partidos_politicos"].cap_applies)
+
+    def test_process_still_fails_when_no_published_snapshot_exists(self):
+        from requests import HTTPError
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            data_dir = Path(tmpdir)
+            (data_dir / "staging").mkdir()
+            (data_dir / "raw").mkdir()
+            with (
+                patch.object(partidos_politicos_extractor, "DATA_DIR", tmpdir),
+                patch.object(partidos_politicos_extractor, "RAW_DIR", str(data_dir / "raw")),
+                patch.object(partidos_politicos_extractor, "ensure_staging_directories"),
+                patch.object(
+                    partidos_politicos_extractor.PartidosPoliticosExtractor,
+                    "fetch",
+                    side_effect=HTTPError("503 Service Unavailable"),
+                ),
+                self.assertRaises(HTTPError),
+            ):
+                partidos_politicos_extractor.process_partidos_politicos()
+
 
 class AutoridadesElectasExtractorTests(unittest.TestCase):
     """Tests del extractor de autoridades electas (Plan 023 · Ola A, cargo diputados)."""
