@@ -46,8 +46,8 @@ dependencies = [
 pipeline = [
     "duckdb==1.5.6",
     "pyarrow>=24.0.0",
-    "pandas==3.1.1",
-    "xlsxwriter==3.3.4",
+    "pandas==3.1.2",
+    "xlsxwriter==3.3.5",
     "curl_cffi==0.17.0",
     "defusedxml==0.7.1",
     "openpyxl==3.1.5",
