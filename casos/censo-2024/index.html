@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="description" content="Un caso reproducible de chile-hub: viviendas y envejecimiento en las 346 comunas, con datos del Censo 2024.">
+  <meta name="theme-color" content="#f3f7f4">
+  <title>Viviendas y envejecimiento por comuna | chile-hub</title>
+  <style>
+    :root{color-scheme:light dark;--bg:#f3f7f4;--panel:#fff;--ink:#162c26;--muted:#486057;--green:#126653;--line:#cbdcd3;--soft:#e4f2ea;--accent:#93472b;--shadow:0 12px 36px #122b1810}
+    *{box-sizing:border-box}
+    body{margin:0;background:var(--bg);color:var(--ink);font-family:system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;font-size:1rem;line-height:1.6}
+    a{color:var(--green);text-underline-offset:.18em}
+    a:hover{text-decoration-thickness:.15em}
+    a:focus-visible,summary:focus-visible{outline:3px solid var(--accent);outline-offset:4px}
+    figure{margin:0}.wrap{width:min(100% - 2rem,64rem);margin-inline:auto}
+    .skip{position:absolute;left:.75rem;top:-5rem;padding:.6rem;background:var(--panel);z-index:2}.skip:focus{top:.75rem}
+    header{border-bottom:1px solid var(--line)}header .wrap{min-height:4rem;display:flex;align-items:center;justify-content:space-between;gap:1rem;padding:.55rem 0}
+    .brand{font-size:1.2rem;font-weight:760;text-decoration:none;white-space:nowrap}.tag{padding:.1rem .6rem;border:1px solid var(--line);border-radius:999px;color:var(--muted);font-size:.78rem;text-align:center}
+    .hero{padding:clamp(2rem,6vw,4.2rem) 0 1.5rem}
+    .kicker{margin:0;color:var(--green);font-size:.8rem;font-weight:750;text-transform:uppercase;letter-spacing:.075em}
+    h1,h2,h3{line-height:1.16;text-wrap:balance}
+    h1{font-size:clamp(2.05rem,5.7vw,4rem);letter-spacing:-.043em;margin:.55rem 0 .8rem;max-width:20ch}
+    h2{font-size:clamp(1.45rem,3.2vw,2rem);letter-spacing:-.026em;margin:0 0 .6rem}
+    h3{font-size:1.05rem;margin:0 0 .25rem}
+    p{margin:.4rem 0 .85rem}.intro{font-size:clamp(1rem,2.8vw,1.2rem);max-width:62ch;color:var(--muted)}
+    .actions{display:flex;flex-wrap:wrap;gap:.6rem 1rem;margin:1.1rem 0 .8rem;align-items:center}
+    .button{display:inline-block;background:var(--green);color:#fff;padding:.57rem .88rem;border:1px solid var(--green);border-radius:.55rem;font-weight:680;text-decoration:none}
+    .actions a:not(.button){font-weight:620}.footnote{color:var(--muted);font-size:.88rem}
+    .stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,13rem),1fr));gap:.8rem;margin:.7rem 0 2.6rem}
+    .metric,.panel{background:var(--panel);border:1px solid var(--line);border-radius:.85rem;box-shadow:var(--shadow)}
+    .metric{padding:1rem 1.1rem}.metric span{display:block;font-size:clamp(2rem,4vw,2.8rem);font-weight:790;line-height:1.03;letter-spacing:-.05em;color:var(--green);font-variant-numeric:tabular-nums}
+    .metric strong{display:block;margin-top:.5rem;line-height:1.24}
+    .metric small{display:block;color:var(--muted);margin-top:.3rem;font-size:.83rem;line-height:1.35}
+    section{margin-bottom:2.5rem}.panel{padding:clamp(1rem,3vw,1.55rem)}
+    .bars{margin:1.15rem 0;display:grid;gap:.65rem}
+    .bar{display:grid;grid-template-columns:6.5rem minmax(0,1fr) 3.5rem;align-items:center;gap:.5rem}
+    .track{height:.82rem;background:var(--soft);border-radius:.15rem;position:relative}
+    .track::after{position:absolute;content:"";border-left:2px dashed var(--accent);left:40%;top:-.2rem;bottom:-.2rem;z-index:1}
+    .fill{display:block;width:var(--value);height:100%;border-radius:.15rem;background:var(--green)}
+    .num{text-align:right;font-weight:720;font-variant-numeric:tabular-nums}
+    .explain{border-left:3px solid var(--green);padding:.2rem .7rem;margin-top:.7rem;color:var(--muted)}
+    .matrix{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,15rem),1fr));gap:1rem;margin:1rem 0}
+    .matrix div{padding:.8rem 0;border-top:1px solid var(--line)}.matrix p{font-size:.95rem;margin:0;color:var(--muted)}
+    .sources{margin:.5rem 0 0;padding-left:1.15rem}.sources li{margin:.35rem 0}
+    .sources a{overflow-wrap:anywhere}
+    footer{border-top:1px solid var(--line);padding:1rem 0 2rem;color:var(--muted);font-size:.86rem}
+    code{font-size:.88em;background:var(--soft);padding:.1em .25em;border-radius:.2em}
+    @media(max-width:420px){.wrap{width:calc(100% - 1.4rem)}.bar{grid-template-columns:5.5rem minmax(0,1fr) 3rem;gap:.4rem;font-size:.9rem}}
+    @media(prefers-color-scheme:dark){:root{--bg:#101c18;--panel:#182923;--ink:#edf5ef;--muted:#b0c7ba;--green:#87d8be;--line:#39594c;--soft:#243e33;--accent:#f3ac85;--shadow:none}.button{color:#112a21}}
+  </style>
+</head>
+<body>
+  <a class="skip" href="#contenido">Saltar al contenido</a>
+  <header><div class="wrap"><a class="brand" href="https://tooltician.com/chile-hub/">chile-hub</a><span class="tag">Vista previa · Censo 2024</span></div></header>
+  <main class="wrap" id="contenido">
+    <article>
+    <div class="hero">
+      <p class="kicker">Caso de uso reproducible</p>
+      <h1>Viviendas y envejecimiento, comuna por comuna</h1>
+      <p class="intro">Cruzamos dos tablas del Censo 2024 por código de comuna. El resultado reproduce cifras del MINVU y deja una tabla lista para comprobar cada una.</p>
+      <div class="actions">
+        <a class="button" href="./censo-2024-por-comuna.csv" download>Descargar tabla de 346 comunas</a>
+        <a href="./114-comunas-indice-100-o-mas.csv" download>Ver la lista de 114 comunas (CSV)</a>
+        <a href="./chile-hub-censo-2024.zip" download>Cuaderno y código (ZIP)</a>
+      </div>
+    </div>
+    <div class="stats" aria-label="Resultados principales">
+      <div class="metric"><span>7.642.716</span><strong>viviendas censadas</strong><small>Suma nacional de las 346 comunas.</small></div>
+      <div class="metric"><span>114</span><strong>comunas con índice ≥100</strong><small>De las 345 para las que se puede calcular.</small></div>
+      <div class="metric"><span>79,0</span><strong>índice nacional</strong><small>Personas de 65 años y más por cada 100 de 0 a 14.</small></div>
+    </div>
+    <section aria-labelledby="ejemplos" class="panel">
+      <h2 id="ejemplos">Tres comunas del análisis del MINVU</h2>
+      <p>El índice compara dos grupos de edad. No mide cuántas personas mayores viven en la comuna.</p>
+      <figure aria-labelledby="escala">
+        <figcaption id="escala" class="footnote">Personas de 65 años y más por cada 100 de 0 a 14. La línea punteada marca 100.</figcaption>
+        <div class="bars">
+          <div class="bar"><span>El Tabo</span><span aria-hidden="true" class="track"><span class="fill" style="--value:71.2%"></span></span><span class="num">178,0</span></div>
+          <div class="bar"><span>Curepto</span><span aria-hidden="true" class="track"><span class="fill" style="--value:73.6%"></span></span><span class="num">184,0</span></div>
+          <div class="bar"><span>Camarones</span><span aria-hidden="true" class="track"><span class="fill" style="--value:86.04%"></span></span><span class="num">215,1</span></div>
+        </div>
+      </figure>
+      <p class="explain">Camarones tiene el índice más alto de estos tres ejemplos, pero registra 228 personas de 65 años y más; El Tabo registra 4.283. Un índice alto no equivale a un número alto de personas mayores.</p>
+    </section>
+    <section aria-labelledby="metodo">
+      <h2 id="metodo">Cómo se reproduce</h2>
+      <div class="matrix">
+        <div><h3>1. Cruzar por CUT</h3><p>Unimos demografía y vivienda de chile-hub v1.58.0. Las 346 claves son únicas y coinciden entre ambas capas.</p></div>
+        <div><h3>2. Calcular sin redondear</h3><p>Dividimos la población de 65 años y más por la de 0 a 14 y multiplicamos por 100. Aplicamos el umbral antes de redondear.</p></div>
+        <div><h3>3. Conservar el dato faltante</h3><p>Antártica (CUT <code>12202</code>) permanece en la tabla. Su índice queda vacío porque el denominador es cero.</p></div>
+      </div>
+      <p class="footnote">Es una comprobación del corte 2024, no una estimación de necesidades habitacionales ni una serie histórica. El listado de las 114 comunas es el que resulta de este cálculo.</p>
+    </section>
+    <section aria-labelledby="fuentes" class="panel">
+      <h2 id="fuentes">Fuentes</h2>
+      <ul class="sources">
+        <li><a href="https://censo2024.ine.gob.cl/resultados/">INE, Censo de Población y Vivienda 2024</a>.</li>
+        <li>MINVU: <a href="https://centrodeestudios.minvu.gob.cl/censo-2024-comunas-del-pais-muestran-importante-crecimiento-del-parque-habitacional-y-envejecimiento-acelerado-de-la-poblacion/">envejecimiento y parque habitacional</a> y <a href="https://centrodeestudios.minvu.gob.cl/censo-vivienda-2024-cae-el-hacinamiento-a-su-menor-nivel-en-dos-decadas/">análisis de vivienda</a>.</li>
+        <li>Capas de chile-hub: <a href="https://tooltician.com/chile-hub/reference/datasets/censo_comunal/">Censo comunal</a> y <a href="https://tooltician.com/chile-hub/reference/datasets/censo_hogares_viviendas/">hogares y viviendas</a>. <a href="https://github.com/cortega26/chile-hub/commit/0d567860090e188daae0bf697ddb5be54cbc7b0b">Versión exacta de los insumos</a>.</li>
+      </ul>
+    </section>
+    </article>
+  </main>
+  <footer><div class="wrap">chile-hub es un proyecto independiente. Reutilización con atribución al INE, según las fichas de las capas. Esta página no es una publicación oficial del MINVU.</div></footer>
+</body>
+</html>
+
